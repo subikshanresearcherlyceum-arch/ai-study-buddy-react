@@ -9,6 +9,8 @@ const API_ORIGIN = RAW_API_BASE.replace(/\/api$/i, "");
 const CHAT_ENDPOINTS = Array.from(
   new Set(
     [
+      `${API_ORIGIN}/api/notes/chat`,
+      `${API_ORIGIN}/api/notes/conversations`,
       RAW_API_BASE.endsWith("/api") ? `${RAW_API_BASE}/chat` : null,
       `${API_ORIGIN}/api/chat`,
       `${API_ORIGIN}/chat`,
@@ -232,12 +234,14 @@ export default function ChatPage() {
         ? data.messages
         : Array.isArray(data?.history)
         ? data.history
+        : Array.isArray(data?.conversations)
+        ? data.conversations
         : [];
 
       const normalized = rawList.map((item, idx) => ({
         id: item._id || item.id || `hist-${idx}`,
         role: item.role === "assistant" || item.role === "ai" ? "assistant" : "user",
-        content: item.content ?? item.text ?? item.message ?? "",
+        content: item.content ?? item.text ?? item.message ?? item.title ?? "",
         subject: item.subject || "AI & Data Science",
         timestamp: item.createdAt || item.timestamp || new Date().toISOString()
       }));
