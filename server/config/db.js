@@ -26,6 +26,10 @@ export async function connectDatabase() {
   }
 }
 
+export async function connectToMongo() {
+  return connectDatabase();
+}
+
 mongoose.connection.on("connected", () => {
   isDbConnected = true;
   lastDbError = "";
