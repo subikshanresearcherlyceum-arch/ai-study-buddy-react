@@ -11,13 +11,67 @@ const DEFAULT_PROMPTS = [
   "Give me a quick study plan to revise Data Structures in 3 days."
 ];
 
+const TOKEN_KEYS = [
+  "token",
+  "authToken",
+  "accessToken",
+  "jwt",
+  "idToken",
+  "user",
+  "auth",
+  "session",
+  "currentUser"
+];
+
+function extractTokenFromValue(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object") {
+        const candidate =
+          parsed.token ||
+          parsed.authToken ||
+          parsed.accessToken ||
+          parsed.jwt ||
+          parsed.data?.token ||
+          parsed.data?.accessToken ||
+          parsed.user?.token ||
+          "";
+        if (typeof candidate === "string" && candidate.trim()) {
+          return candidate.trim().replace(/^Bearer\s+/i, "");
+        }
+      }
+    } catch {
+      return "";
+    }
+  }
+
+  return trimmed.replace(/^Bearer\s+/i, "");
+}
+
 function getAuthToken() {
-  return (
-    localStorage.getItem("token") ||
-    localStorage.getItem("authToken") ||
-    localStorage.getItem("accessToken") ||
-    ""
-  );
+  for (const store of [window.localStorage, window.sessionStorage]) {
+    if (!store) continue;
+
+    for (const key of TOKEN_KEYS) {
+      const found = extractTokenFromValue(store.getItem(key));
+      if (found) return found;
+    }
+
+    for (let i = 0; i < store.length; i += 1) {
+      const key = store.key(i);
+      if (!key) continue;
+      if (/token|auth|jwt|session|user/i.test(key)) {
+        const found = extractTokenFromValue(store.getItem(key));
+        if (found) return found;
+      }
+    }
+  }
+  return "";
 }
 
 function buildHeaders() {
@@ -68,7 +122,7 @@ export default function ChatPage() {
 
       if (!res.ok) {
         if (res.status === 401) {
-          setErrorMsg("Please sign in to load and save your chat history.");
+          setErrorMsg("Authentication token required. Please sign in again.");
           setMessages([]);
           return;
         }
