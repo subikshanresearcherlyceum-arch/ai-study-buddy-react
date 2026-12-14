@@ -35,9 +35,13 @@ mongoose.connection.on("disconnected", () => {
   isDbConnected = false;
 });
 
+export function isMongoConnected() {
+  return isDbConnected || mongoose.connection.readyState === 1;
+}
+
 export function getDatabaseStatus() {
   return {
-    connected: isDbConnected || mongoose.connection.readyState === 1,
+    connected: isMongoConnected(),
     readyState: mongoose.connection.readyState,
     error: lastDbError,
   };
