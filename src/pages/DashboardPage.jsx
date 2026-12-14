@@ -1,360 +1,237 @@
-import { useState, useEffect, useMemo } from "react";
-import { Link } from "react-router-dom";
-import { useNotes } from "../hooks/useNotes";
-import { useChat } from "../context/ChatContext";
-import { useProfile } from "../context/ProfileContext";
-import { useAuth } from "../context/AuthContext";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
+const API_BASE_URL = (
+  import.meta.env.VITE_API_URL || "https://ai-study-buddy-react-weqs.onrender.com"
+).replace(/\/+$/, "");
 
-function formatTime(ts) {
-  try {
-    return new Date(ts).toLocaleString([], {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return "";
+const PRIORITY_TOKEN_KEYS = [
+  "ai-study-buddy-token-v1",
+  "token",
+  "authToken",
+  "accessToken",
+  "jwt",
+  "idToken"
+];
+
+function stripToken(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  let val = raw.trim();
+  if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+    val = val.slice(1, -1).trim();
   }
+  val = val.replace(/^Bearer\s+/i, "").trim();
+  if (!val || ["null", "undefined", "false"].includes(val)) return "";
+  return val;
+}
+
+function getAuthToken() {
+  for (const store of [window.localStorage, window.sessionStorage]) {
+    if (!store) continue;
+    for (const key of PRIORITY_TOKEN_KEYS) {
+      const token = stripToken(store.getItem(key));
+      if (token) return token;
+    }
+  }
+  return "";
+}
+
+function buildHeaders() {
+  const headers = { "Content-Type": "application/json" };
+  const token = getAuthToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+function toArray(payload, keys = []) {
+  if (Array.isArray(payload)) return payload;
+  if (payload && typeof payload === "object") {
+    for (const key of keys) {
+      if (Array.isArray(payload[key])) return payload[key];
+      if (payload.data && Array.isArray(payload.data[key])) return payload.data[key];
+    }
+    if (Array.isArray(payload.data)) return payload.data;
+  }
+  return [];
 }
 
 export default function DashboardPage() {
-  const { notes, stats } = useNotes();
-  const { conversations, userMessageCount, recentQuestions } = useChat();
-  const { profile } = useProfile();
-  const { token } = useAuth();
+  const [notes, setNotes] = useState([]);
+  const [messages, setMessages] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [notice, setNotice] = useState("");
 
-  const [dbStatus, setDbStatus] = useState({ connected: false, label: "Checking..." });
-  const [aiStats, setAiStats] = useState({
-    totalNotes: 0,
-    totalConversations: 0,
-    questionsAsked: 0,
-    quizzesGeneratedCount: 0,
-    notesImprovedCount: 0,
-    avgResponseTimeMs: null,
-    totalTokensUsed: 0,
-    last7Days: [],
-    mostUsedCategories: [],
-    recentInteractions: [],
-  });
+  const loadDashboardData = useCallback(async () => {
+    setLoading(true);
+    setNotice("");
+
+    try {
+      const [notesRes, chatRes] = await Promise.allSettled([
+        fetch(`${API_BASE_URL}/api/notes`, {
+          method: "GET",
+          headers: buildHeaders(),
+          credentials: "include"
+        }),
+        fetch(`${API_BASE_URL}/api/chat`, {
+          method: "GET",
+          headers: buildHeaders(),
+          credentials: "include"
+        })
+      ]);
+
+      if (notesRes.status === "fulfilled" && notesRes.value.ok) {
+        const notesJson = await notesRes.value.json().catch(() => []);
+        setNotes(toArray(notesJson, ["notes", "items"]));
+      } else {
+        setNotes([]);
+      }
+
+      if (chatRes.status === "fulfilled" && chatRes.value.ok) {
+        const chatJson = await chatRes.value.json().catch(() => []);
+        setMessages(toArray(chatJson, ["messages", "history", "chats"]));
+      } else {
+        setMessages([]);
+      }
+
+      const notesNotOk = notesRes.status === "fulfilled" && !notesRes.value.ok;
+      const chatNotOk = chatRes.status === "fulfilled" && !chatRes.value.ok;
+      if (notesNotOk || chatNotOk) {
+        setNotice("Some backend metrics could not be loaded yet; showing available summary.");
+      }
+    } catch {
+      setNotes([]);
+      setMessages([]);
+      setNotice("Showing default dashboard summary.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        const healthRes = await fetch(`${API_BASE_URL}/api/health`);
-        if (active && healthRes.ok) {
-          const h = await healthRes.json();
-          setDbStatus({
-            connected: Boolean(h?.database?.connected),
-            label: h?.database?.connected ? "MongoDB Connected" : "Local JSON Fallback",
-          });
-        }
+    loadDashboardData();
+  }, [loadDashboardData]);
 
-        if (token) {
-          const statsRes = await fetch(`${API_BASE_URL}/api/ai/stats`, {
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          if (active && statsRes.ok) {
-            const s = await statsRes.json();
-            setAiStats((prev) => ({ ...prev, ...s }));
-          }
-        }
-      } catch {
-        if (active) {
-          setDbStatus({ connected: false, label: "Backend Offline" });
-        }
-      }
-    })();
-    return () => {
-      active = false;
+  const safeNotes = Array.isArray(notes) ? notes : [];
+  const safeMessages = Array.isArray(messages) ? messages : [];
+
+  const stats = useMemo(() => {
+    const notesCount = safeNotes.length;
+    const messagesCount = safeMessages.length;
+    const subjects = new Set(
+      safeNotes
+        .map((n) => (typeof n?.subject === "string" && n.subject.trim() ? n.subject.trim() : "General"))
+        .filter(Boolean)
+    );
+    return {
+      notesCount,
+      messagesCount,
+      subjectsCount: subjects.size
     };
-  }, [notes, conversations, token]);
+  }, [safeNotes, safeMessages]);
 
-  const recentNotes = useMemo(
-    () => [...notes].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 5),
-    [notes]
-  );
-
-  const categoryBreakdown = useMemo(() => {
-    if (Array.isArray(aiStats.mostUsedCategories) && aiStats.mostUsedCategories.length > 0) {
-      return aiStats.mostUsedCategories;
-    }
-    if (notes.length === 0) return [];
-    const counts = {};
-    notes.forEach((n) => {
-      const cat = (n.category || "General").trim() || "General";
-      counts[cat] = (counts[cat] || 0) + 1;
-    });
-    return Object.entries(counts)
-      .map(([category, count]) => ({
-        category,
-        count,
-        percent: Math.round((count / notes.length) * 100),
-      }))
-      .sort((a, b) => b.count - a.count);
-  }, [aiStats.mostUsedCategories, notes]);
-
-  const maxDayTotal = useMemo(() => {
-    const list = Array.isArray(aiStats.last7Days) ? aiStats.last7Days : [];
-    return Math.max(1, ...list.map((d) => d.total || 0));
-  }, [aiStats.last7Days]);
+  const recentNotes = useMemo(() => safeNotes.slice(0, 4), [safeNotes]);
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-10 sm:py-14 space-y-8">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex flex-wrap items-center gap-2 mb-2">
-            <span className="inline-block bg-teal-100 dark:bg-teal-900/50 text-teal-700 dark:text-teal-300 text-xs font-semibold px-3.5 py-1 rounded-full">
-              {profile.displayName} · {profile.preferredTone} Tone
-            </span>
-            <span
-              className={`text-xs font-semibold px-2.5 py-1 rounded-full ${
-                dbStatus.connected
-                  ? "bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300"
-                  : "bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300"
-              }`}
+    <div className="min-h-[calc(100vh-4rem)] bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors">
+      <div className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight">Study Dashboard</h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              Overview of your AI &amp; Data Science notes, AI chat activity, and quick actions.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <a
+              href="/chat"
+              className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
             >
-              {dbStatus.label}
-            </span>
+              Ask AI
+            </a>
+            <a
+              href="/notes"
+              className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-100 dark:hover:bg-slate-800"
+            >
+              Manage Notes
+            </a>
+            <button
+              type="button"
+              onClick={loadDashboardData}
+              className="rounded-xl border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              Refresh
+            </button>
           </div>
-          <h1 className="text-3xl sm:text-4xl font-bold text-gray-900 dark:text-white">
-            Learning Analytics Dashboard
-          </h1>
-          <p className="text-gray-600 dark:text-gray-300 text-sm sm:text-base mt-1">
-            {aiStats.avgResponseTimeMs != null
-              ? `Avg AI speed: ${aiStats.avgResponseTimeMs}ms`
-              : "Track your study activity across notes, chats, and quizzes"}
-            {aiStats.totalTokensUsed > 0 ? ` · ${aiStats.totalTokensUsed} tokens logged` : ""}
-          </p>
         </div>
 
-        <div className="flex flex-wrap gap-2.5">
-          <Link
-            to="/chat"
-            className="px-4 py-2.5 rounded-xl text-sm font-semibold bg-teal-600 hover:bg-teal-700 text-white transition"
-          >
-            Ask AI
-          </Link>
-          <Link
-            to="/notes"
-            className="px-4 py-2.5 rounded-xl text-sm font-semibold border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-800 dark:text-gray-200 hover:border-teal-500 transition"
-          >
-            Manage Notes
-          </Link>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-        <Link
-          to="/notes"
-          className="bg-white dark:bg-gray-900 rounded-2xl p-5 border border-gray-200/80 dark:border-gray-800 hover:border-teal-500 shadow-sm transition block"
-        >
-          <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-            Total Notes
-          </p>
-          <p className="text-3xl font-bold text-gray-900 dark:text-white mt-2">
-            {aiStats.totalNotes || stats.total}
-          </p>
-        </Link>
-
-        <Link
-          to="/chat"
-          className="bg-white dark:bg-gray-900 rounded-2xl p-5 border border-gray-200/80 dark:border-gray-800 hover:border-teal-500 shadow-sm transition block"
-        >
-          <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-            Conversations
-          </p>
-          <p className="text-3xl font-bold text-cyan-600 dark:text-cyan-400 mt-2">
-            {aiStats.totalConversations || conversations.length}
-          </p>
-        </Link>
-
-        <Link
-          to="/chat"
-          className="bg-white dark:bg-gray-900 rounded-2xl p-5 border border-gray-200/80 dark:border-gray-800 hover:border-teal-500 shadow-sm transition block"
-        >
-          <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-            Questions Asked
-          </p>
-          <p className="text-3xl font-bold text-teal-600 dark:text-teal-400 mt-2">
-            {aiStats.questionsAsked || userMessageCount}
-          </p>
-        </Link>
-
-        <Link
-          to="/notes"
-          className="bg-white dark:bg-gray-900 rounded-2xl p-5 border border-gray-200/80 dark:border-gray-800 hover:border-teal-500 shadow-sm transition block"
-        >
-          <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-            Quizzes Generated
-          </p>
-          <p className="text-3xl font-bold text-amber-600 dark:text-amber-400 mt-2">
-            {aiStats.quizzesGeneratedCount}
-          </p>
-        </Link>
-
-        <Link
-          to="/notes"
-          className="bg-white dark:bg-gray-900 rounded-2xl p-5 border border-gray-200/80 dark:border-gray-800 hover:border-teal-500 shadow-sm transition block"
-        >
-          <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-            Notes Improved
-          </p>
-          <p className="text-3xl font-bold text-indigo-600 dark:text-indigo-400 mt-2">
-            {aiStats.notesImprovedCount}
-          </p>
-        </Link>
-      </div>
-
-      {/* Last 7 Days Activity + Most Used Categories */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 border border-gray-200/80 dark:border-gray-800 shadow-sm space-y-4">
-          <h2 className="text-lg font-bold text-gray-900 dark:text-white">
-            Activity Over Last 7 Days
-          </h2>
-          {!Array.isArray(aiStats.last7Days) || aiStats.last7Days.length === 0 ? (
-            <p className="text-sm text-gray-500 dark:text-gray-400">
-              Start creating notes or asking AI to build your 7-day study log.
-            </p>
-          ) : (
-            <div className="grid grid-cols-7 gap-2 items-end h-40 pt-4">
-              {aiStats.last7Days.map((day) => {
-                const heightPct = Math.max(8, Math.round((day.total / maxDayTotal) * 100));
-                return (
-                  <div key={day.label} className="flex flex-col items-center gap-1.5 h-full justify-end">
-                    <span className="text-[11px] font-bold text-gray-700 dark:text-gray-200">
-                      {day.total}
-                    </span>
-                    <div className="w-full max-w-8 bg-gray-100 dark:bg-gray-800 rounded-t-lg h-24 flex items-end overflow-hidden">
-                      <div
-                        className="w-full bg-teal-600 dark:bg-teal-400 rounded-t-lg transition-all"
-                        style={{ height: `${heightPct}%` }}
-                      />
-                    </div>
-                    <span className="text-xs text-gray-500 dark:text-gray-400">{day.label}</span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 border border-gray-200/80 dark:border-gray-800 shadow-sm space-y-4">
-          <h2 className="text-lg font-bold text-gray-900 dark:text-white">
-            Most Used Categories
-          </h2>
-          {categoryBreakdown.length === 0 ? (
-            <p className="text-sm text-gray-500 dark:text-gray-400">
-              No notes yet. Create one to see category distribution.
-            </p>
-          ) : (
-            <div className="space-y-3">
-              {categoryBreakdown.map((item) => (
-                <div key={item.category} className="space-y-1">
-                  <div className="flex justify-between text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-200">
-                    <span>{item.category}</span>
-                    <span>
-                      {item.count} ({item.percent}%)
-                    </span>
-                  </div>
-                  <div className="w-full h-2.5 rounded-full bg-gray-100 dark:bg-gray-800 overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-teal-600 dark:bg-teal-400 transition-all duration-300"
-                      style={{ width: `${item.percent}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Recent Notes, Recent Questions & Recent AI Interactions */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 border border-gray-200/80 dark:border-gray-800 shadow-sm space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-gray-900 dark:text-white">Recent 5 Notes</h2>
-            <Link to="/notes" className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline">
-              All Notes →
-            </Link>
+        {notice && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+            {notice}
           </div>
-          {recentNotes.length === 0 ? (
-            <p className="text-sm text-gray-500 dark:text-gray-400">No study notes yet.</p>
-          ) : (
-            <ul className="divide-y divide-gray-100 dark:divide-gray-800">
-              {recentNotes.map((n) => (
-                <li key={n.id} className="py-3 flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-gray-900 dark:text-white truncate">
-                      {n.title}
-                    </p>
-                    <p className="text-xs text-gray-500 dark:text-gray-400">
-                      {n.category || "General"} · {formatTime(n.createdAt)}
-                    </p>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-
-        <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 border border-gray-200/80 dark:border-gray-800 shadow-sm space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-gray-900 dark:text-white">
-              Recent 5 Chat Questions
-            </h2>
-            <Link to="/chat" className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline">
-              Open Chat →
-            </Link>
-          </div>
-          {recentQuestions.length === 0 ? (
-            <p className="text-sm text-gray-500 dark:text-gray-400">No chat questions asked yet.</p>
-          ) : (
-            <ul className="divide-y divide-gray-100 dark:divide-gray-800">
-              {recentQuestions.map((q) => (
-                <li key={q.id} className="py-3">
-                  <p className="text-sm font-medium text-gray-900 dark:text-white wrap-break-word">
-                    {q.text}
-                  </p>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                    {formatTime(q.timestamp)}
-                  </p>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </div>
-
-      <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 border border-gray-200/80 dark:border-gray-800 shadow-sm space-y-4">
-        <h2 className="text-lg font-bold text-gray-900 dark:text-white">
-          Recent AI Interactions
-        </h2>
-        {!Array.isArray(aiStats.recentInteractions) || aiStats.recentInteractions.length === 0 ? (
-          <p className="text-sm text-gray-500 dark:text-gray-400">
-            No AI interactions recorded yet.
-          </p>
-        ) : (
-          <ul className="divide-y divide-gray-100 dark:divide-gray-800">
-            {aiStats.recentInteractions.map((item) => (
-              <li key={item.id} className="py-3 space-y-1">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-gray-900 dark:text-white">
-                    [{item.type}] {item.title}
-                  </span>
-                  <span className="text-xs text-teal-600 dark:text-teal-400 font-medium">
-                    {item.source} · {formatTime(item.createdAt)}
-                  </span>
-                </div>
-                <p className="text-xs text-gray-600 dark:text-gray-300">{item.preview}</p>
-              </li>
-            ))}
-          </ul>
         )}
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Saved Notes
+            </div>
+            <div className="mt-2 text-3xl font-extrabold text-indigo-600 dark:text-indigo-400">
+              {loading ? "..." : stats.notesCount}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Chat Messages
+            </div>
+            <div className="mt-2 text-3xl font-extrabold text-emerald-600 dark:text-emerald-400">
+              {loading ? "..." : stats.messagesCount}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Subjects Covered
+            </div>
+            <div className="mt-2 text-3xl font-extrabold text-amber-600 dark:text-amber-400">
+              {loading ? "..." : stats.subjectsCount}
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="text-base font-bold">Recent Study Notes</h2>
+          {loading ? (
+            <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">Loading dashboard...</p>
+          ) : recentNotes.length === 0 ? (
+            <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">
+              No notes available yet. Head over to{" "}
+              <a href="/notes" className="font-semibold text-indigo-600 underline dark:text-indigo-400">
+                Notes
+              </a>{" "}
+              to create one.
+            </p>
+          ) : (
+            <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+              {recentNotes.map((note, idx) => (
+                <div
+                  key={note?._id || note?.id || `dash-note-${idx}`}
+                  className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-800/60"
+                >
+                  <div className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                    {note?.subject || "General"}
+                  </div>
+                  <div className="mt-1 font-bold">{note?.title || "Untitled Note"}</div>
+                  <p className="mt-1 line-clamp-2 text-xs text-slate-600 dark:text-slate-300">
+                    {note?.content || ""}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
