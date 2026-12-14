@@ -6,11 +6,17 @@ const RAW_API_BASE = (
 
 const API_ORIGIN = RAW_API_BASE.replace(/\/api$/i, "");
 
-const CHAT_ENDPOINTS = Array.from(
+const HISTORY_ENDPOINTS = Array.from(
+  new Set([
+    `${API_ORIGIN}/api/notes/conversations`,
+    `${API_ORIGIN}/api/conversations`
+  ])
+);
+
+const POST_CHAT_ENDPOINTS = Array.from(
   new Set(
     [
       `${API_ORIGIN}/api/notes/chat`,
-      `${API_ORIGIN}/api/notes/conversations`,
       RAW_API_BASE.endsWith("/api") ? `${RAW_API_BASE}/chat` : null,
       `${API_ORIGIN}/api/chat`,
       `${API_ORIGIN}/chat`,
@@ -238,7 +244,7 @@ function createMessage(role, content, extra = {}) {
 
 export default function ChatPage() {
   const [messages, setMessages] = useState([]);
-  const [activeChatUrl, setActiveChatUrl] = useState(CHAT_ENDPOINTS[0]);
+  const [activeChatUrl, setActiveChatUrl] = useState(POST_CHAT_ENDPOINTS[0]);
   const [input, setInput] = useState("");
   const [subject, setSubject] = useState("AI & Data Science");
   const [sending, setSending] = useState(false);
@@ -258,13 +264,11 @@ export default function ChatPage() {
     setErrorMsg("");
     setAuthError(false);
     try {
-      const { res, url } = await fetchWithRouteFallback(CHAT_ENDPOINTS, () => ({
+      const { res } = await fetchWithRouteFallback(HISTORY_ENDPOINTS, () => ({
         method: "GET",
         headers: buildHeaders(),
         credentials: "include"
       }));
-
-      setActiveChatUrl(url);
 
       if (!res.ok) {
         if (res.status === 404) {
@@ -345,7 +349,7 @@ export default function ChatPage() {
       try {
         const candidateUrls = [
           activeChatUrl,
-          ...CHAT_ENDPOINTS.filter((u) => u !== activeChatUrl)
+          ...POST_CHAT_ENDPOINTS.filter((u) => u !== activeChatUrl)
         ];
 
         const { res, url } = await fetchWithRouteFallback(candidateUrls, () => ({
