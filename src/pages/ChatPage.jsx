@@ -12,6 +12,7 @@ const DEFAULT_PROMPTS = [
 ];
 
 const PRIORITY_TOKEN_KEYS = [
+  "ai-study-buddy-token-v1",
   "token",
   "authToken",
   "accessToken",
@@ -20,6 +21,7 @@ const PRIORITY_TOKEN_KEYS = [
 ];
 
 const OBJECT_CONTAINER_KEYS = [
+  "ai-study-buddy-user-v1",
   "user",
   "auth",
   "session",
@@ -28,9 +30,20 @@ const OBJECT_CONTAINER_KEYS = [
   "profile"
 ];
 
+function stripOuterQuotesAndBearer(str) {
+  let out = String(str || "").trim();
+  if (
+    (out.startsWith('"') && out.endsWith('"')) ||
+    (out.startsWith("'") && out.endsWith("'"))
+  ) {
+    out = out.slice(1, -1).trim();
+  }
+  return out.replace(/^Bearer\s+/i, "").trim();
+}
+
 function looksLikeToken(value) {
   if (typeof value !== "string") return false;
-  const cleaned = value.trim().replace(/^Bearer\s+/i, "");
+  const cleaned = stripOuterQuotesAndBearer(value);
   if (
     !cleaned ||
     ["null", "undefined", "true", "false", "[object Object]"].includes(cleaned)
@@ -45,12 +58,12 @@ function looksLikeToken(value) {
 
 function extractTokenFromValue(raw) {
   if (!raw || typeof raw !== "string") return "";
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
+  const cleanedRaw = stripOuterQuotesAndBearer(raw);
+  if (!cleanedRaw) return "";
 
-  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+  if (cleanedRaw.startsWith("{") || cleanedRaw.startsWith("[")) {
     try {
-      const parsed = JSON.parse(trimmed);
+      const parsed = JSON.parse(cleanedRaw);
       if (parsed && typeof parsed === "object") {
         const candidates = [
           parsed.token,
@@ -63,7 +76,7 @@ function extractTokenFromValue(raw) {
         ];
         for (const candidate of candidates) {
           if (looksLikeToken(candidate)) {
-            return candidate.trim().replace(/^Bearer\s+/i, "");
+            return stripOuterQuotesAndBearer(candidate);
           }
         }
       }
@@ -73,8 +86,8 @@ function extractTokenFromValue(raw) {
     }
   }
 
-  if (looksLikeToken(trimmed)) {
-    return trimmed.replace(/^Bearer\s+/i, "");
+  if (looksLikeToken(cleanedRaw)) {
+    return cleanedRaw;
   }
   return "";
 }
@@ -98,14 +111,13 @@ function getAuthToken() {
     for (let i = 0; i < store.length; i += 1) {
       const key = store.key(i);
       if (!key) continue;
-      if (/token|auth|jwt/i.test(key)) {
+      if (/token|auth|jwt|buddy/i.test(key)) {
         const val = extractTokenFromValue(store.getItem(key));
         if (val) candidates.push(val);
       }
     }
   }
 
-  // Prefer JWT format (header.payload.signature) if available
   const jwtCandidate = candidates.find((t) => t.split(".").length === 3);
   return jwtCandidate || candidates[0] || "";
 }
