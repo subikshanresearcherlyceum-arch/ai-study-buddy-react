@@ -1,8 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-const API_BASE_URL = (
+const RAW_API_BASE = (
   import.meta.env.VITE_API_URL || "https://ai-study-buddy-react-weqs.onrender.com"
 ).replace(/\/+$/, "");
+
+const API_ORIGIN = RAW_API_BASE.replace(/\/api$/i, "");
+
+const CHAT_ENDPOINTS = Array.from(
+  new Set(
+    [
+      RAW_API_BASE.endsWith("/api") ? `${RAW_API_BASE}/chat` : null,
+      `${API_ORIGIN}/api/chat`,
+      `${API_ORIGIN}/chat`,
+      `${API_ORIGIN}/api/chat/message`,
+      `${API_ORIGIN}/api/ai/chat`
+    ].filter(Boolean)
+  )
+);
 
 const DEFAULT_PROMPTS = [
   "Explain 3NF vs BCNF in DBMS in 4 concise bullet points with one small table example.",
@@ -86,10 +100,7 @@ function extractTokenFromValue(raw) {
     }
   }
 
-  if (looksLikeToken(cleanedRaw)) {
-    return cleanedRaw;
-  }
-  return "";
+  return looksLikeToken(cleanedRaw) ? cleanedRaw : "";
 }
 
 function getAuthToken() {
@@ -133,6 +144,26 @@ function buildHeaders() {
   return headers;
 }
 
+async function fetchWithRouteFallback(urls, optionsFactory) {
+  let lastResponse = null;
+  let lastError = null;
+
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, optionsFactory(url));
+      lastResponse = res;
+      if (res.status !== 404) {
+        return { res, url };
+      }
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  if (lastResponse) return { res: lastResponse, url: urls[urls.length - 1] };
+  throw lastError || new Error("Network request failed");
+}
+
 function createMessage(role, content, extra = {}) {
   return {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
@@ -145,6 +176,7 @@ function createMessage(role, content, extra = {}) {
 
 export default function ChatPage() {
   const [messages, setMessages] = useState([]);
+  const [activeChatUrl, setActiveChatUrl] = useState(CHAT_ENDPOINTS[0]);
   const [input, setInput] = useState("");
   const [subject, setSubject] = useState("AI & Data Science");
   const [sending, setSending] = useState(false);
@@ -164,13 +196,19 @@ export default function ChatPage() {
     setErrorMsg("");
     setAuthError(false);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/chat`, {
+      const { res, url } = await fetchWithRouteFallback(CHAT_ENDPOINTS, () => ({
         method: "GET",
         headers: buildHeaders(),
         credentials: "include"
-      });
+      }));
+
+      setActiveChatUrl(url);
 
       if (!res.ok) {
+        if (res.status === 404) {
+          setMessages([]);
+          return;
+        }
         const errBody = await res.json().catch(() => ({}));
         const msg =
           errBody?.error ||
@@ -241,7 +279,12 @@ export default function ChatPage() {
       setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
 
       try {
-        const res = await fetch(`${API_BASE_URL}/api/chat`, {
+        const candidateUrls = [
+          activeChatUrl,
+          ...CHAT_ENDPOINTS.filter((u) => u !== activeChatUrl)
+        ];
+
+        const { res, url } = await fetchWithRouteFallback(candidateUrls, () => ({
           method: "POST",
           headers: buildHeaders(),
           credentials: "include",
@@ -250,7 +293,9 @@ export default function ChatPage() {
             prompt: trimmed,
             subject
           })
-        });
+        }));
+
+        setActiveChatUrl(url);
 
         if (!res.ok) {
           const errBody = await res.json().catch(() => ({}));
@@ -338,7 +383,7 @@ export default function ChatPage() {
         inputRef.current?.focus();
       }
     },
-    [input, sending, subject]
+    [activeChatUrl, input, sending, subject]
   );
 
   const handleSubmit = useCallback(
@@ -352,7 +397,7 @@ export default function ChatPage() {
   const handleClearChat = useCallback(async () => {
     setErrorMsg("");
     try {
-      await fetch(`${API_BASE_URL}/api/chat`, {
+      await fetch(activeChatUrl, {
         method: "DELETE",
         headers: buildHeaders(),
         credentials: "include"
@@ -360,7 +405,7 @@ export default function ChatPage() {
     } finally {
       setMessages([]);
     }
-  }, []);
+  }, [activeChatUrl]);
 
   return (
     <div className="min-h-[calc(100vh-4rem)] bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors">
