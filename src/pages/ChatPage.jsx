@@ -146,6 +146,66 @@ function buildHeaders() {
   return headers;
 }
 
+function extractAiReply(payload) {
+  if (typeof payload === "string") {
+    return payload.trim();
+  }
+  if (!payload || typeof payload !== "object") {
+    return "";
+  }
+
+  const directCandidates = [
+    payload.reply,
+    payload.response,
+    payload.message,
+    payload.answer,
+    payload.text,
+    payload.content,
+    payload.result,
+    payload.output,
+    payload.aiResponse,
+    payload.data?.reply,
+    payload.data?.response,
+    payload.data?.message,
+    payload.data?.answer,
+    payload.data?.text,
+    payload.data?.content
+  ];
+
+  for (const item of directCandidates) {
+    if (typeof item === "string" && item.trim()) {
+      return item.trim();
+    }
+    if (item && typeof item === "object") {
+      const nested =
+        item.content ?? item.text ?? item.message ?? item.reply ?? item.answer;
+      if (typeof nested === "string" && nested.trim()) {
+        return nested.trim();
+      }
+    }
+  }
+
+  const listCandidates = [
+    payload.messages,
+    payload.data?.messages,
+    payload.conversation?.messages
+  ];
+  for (const list of listCandidates) {
+    if (Array.isArray(list) && list.length > 0) {
+      const lastAssistant = [...list]
+        .reverse()
+        .find((m) => m?.role === "assistant" || m?.role === "ai" || m?.sender === "ai");
+      const target = lastAssistant || list[list.length - 1];
+      const text = target?.content ?? target?.text ?? target?.message;
+      if (typeof text === "string" && text.trim()) {
+        return text.trim();
+      }
+    }
+  }
+
+  return "";
+}
+
 async function fetchWithRouteFallback(urls, optionsFactory) {
   let lastResponse = null;
   let lastError = null;
@@ -227,7 +287,7 @@ export default function ChatPage() {
         throw new Error(msg);
       }
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       const rawList = Array.isArray(data)
         ? data
         : Array.isArray(data?.messages)
@@ -295,6 +355,7 @@ export default function ChatPage() {
           body: JSON.stringify({
             message: trimmed,
             prompt: trimmed,
+            question: trimmed,
             subject
           })
         }));
@@ -328,13 +389,7 @@ export default function ChatPage() {
               if (!cleanLine || cleanLine === "[DONE]") continue;
               try {
                 const parsed = JSON.parse(cleanLine);
-                const token =
-                  parsed.text ??
-                  parsed.chunk ??
-                  parsed.delta ??
-                  parsed.response ??
-                  parsed.message ??
-                  "";
+                const token = extractAiReply(parsed);
                 streamedText += token;
               } catch {
                 streamedText += cleanLine;
@@ -350,14 +405,19 @@ export default function ChatPage() {
             );
           }
         } else {
-          const data = await res.json().catch(() => ({}));
+          const rawText = await res.text().catch(() => "");
+          let parsedData = rawText;
+          try {
+            parsedData = rawText ? JSON.parse(rawText) : {};
+          } catch {
+            parsedData = rawText;
+          }
+
           const replyText =
-            data?.reply ??
-            data?.response ??
-            data?.message ??
-            data?.answer ??
-            data?.data?.reply ??
-            "No response returned from AI.";
+            extractAiReply(parsedData) ||
+            (rawText && !rawText.trim().startsWith("{")
+              ? rawText.trim()
+              : `Response received from ${url}, but no text field found: ${rawText.slice(0, 300)}`);
 
           setMessages((prev) =>
             prev.map((m) =>
