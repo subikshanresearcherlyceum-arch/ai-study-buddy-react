@@ -11,17 +11,37 @@ const DEFAULT_PROMPTS = [
   "Give me a quick study plan to revise Data Structures in 3 days."
 ];
 
-const TOKEN_KEYS = [
+const PRIORITY_TOKEN_KEYS = [
   "token",
   "authToken",
   "accessToken",
   "jwt",
-  "idToken",
+  "idToken"
+];
+
+const OBJECT_CONTAINER_KEYS = [
   "user",
   "auth",
   "session",
-  "currentUser"
+  "currentUser",
+  "authData",
+  "profile"
 ];
+
+function looksLikeToken(value) {
+  if (typeof value !== "string") return false;
+  const cleaned = value.trim().replace(/^Bearer\s+/i, "");
+  if (
+    !cleaned ||
+    ["null", "undefined", "true", "false", "[object Object]"].includes(cleaned)
+  ) {
+    return false;
+  }
+  if (cleaned.includes(" ") || cleaned.length < 16) {
+    return false;
+  }
+  return true;
+}
 
 function extractTokenFromValue(raw) {
   if (!raw || typeof raw !== "string") return "";
@@ -32,46 +52,62 @@ function extractTokenFromValue(raw) {
     try {
       const parsed = JSON.parse(trimmed);
       if (parsed && typeof parsed === "object") {
-        const candidate =
-          parsed.token ||
-          parsed.authToken ||
-          parsed.accessToken ||
-          parsed.jwt ||
-          parsed.data?.token ||
-          parsed.data?.accessToken ||
-          parsed.user?.token ||
-          "";
-        if (typeof candidate === "string" && candidate.trim()) {
-          return candidate.trim().replace(/^Bearer\s+/i, "");
+        const candidates = [
+          parsed.token,
+          parsed.authToken,
+          parsed.accessToken,
+          parsed.jwt,
+          parsed.data?.token,
+          parsed.data?.accessToken,
+          parsed.user?.token
+        ];
+        for (const candidate of candidates) {
+          if (looksLikeToken(candidate)) {
+            return candidate.trim().replace(/^Bearer\s+/i, "");
+          }
         }
       }
+      return "";
     } catch {
       return "";
     }
   }
 
-  return trimmed.replace(/^Bearer\s+/i, "");
+  if (looksLikeToken(trimmed)) {
+    return trimmed.replace(/^Bearer\s+/i, "");
+  }
+  return "";
 }
 
 function getAuthToken() {
+  const candidates = [];
+
   for (const store of [window.localStorage, window.sessionStorage]) {
     if (!store) continue;
 
-    for (const key of TOKEN_KEYS) {
-      const found = extractTokenFromValue(store.getItem(key));
-      if (found) return found;
+    for (const key of PRIORITY_TOKEN_KEYS) {
+      const val = extractTokenFromValue(store.getItem(key));
+      if (val) candidates.push(val);
+    }
+
+    for (const key of OBJECT_CONTAINER_KEYS) {
+      const val = extractTokenFromValue(store.getItem(key));
+      if (val) candidates.push(val);
     }
 
     for (let i = 0; i < store.length; i += 1) {
       const key = store.key(i);
       if (!key) continue;
-      if (/token|auth|jwt|session|user/i.test(key)) {
-        const found = extractTokenFromValue(store.getItem(key));
-        if (found) return found;
+      if (/token|auth|jwt/i.test(key)) {
+        const val = extractTokenFromValue(store.getItem(key));
+        if (val) candidates.push(val);
       }
     }
   }
-  return "";
+
+  // Prefer JWT format (header.payload.signature) if available
+  const jwtCandidate = candidates.find((t) => t.split(".").length === 3);
+  return jwtCandidate || candidates[0] || "";
 }
 
 function buildHeaders() {
@@ -102,6 +138,7 @@ export default function ChatPage() {
   const [sending, setSending] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
+  const [authError, setAuthError] = useState(false);
   const bottomRef = useRef(null);
   const inputRef = useRef(null);
 
@@ -113,6 +150,7 @@ export default function ChatPage() {
   const fetchHistory = useCallback(async () => {
     setLoadingHistory(true);
     setErrorMsg("");
+    setAuthError(false);
     try {
       const res = await fetch(`${API_BASE_URL}/api/chat`, {
         method: "GET",
@@ -121,12 +159,20 @@ export default function ChatPage() {
       });
 
       if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        const msg =
+          errBody?.error ||
+          errBody?.message ||
+          (res.status === 401
+            ? "Invalid or expired token. Please log out and sign in again."
+            : `Failed to load chat history (${res.status})`);
         if (res.status === 401) {
-          setErrorMsg("Authentication token required. Please sign in again.");
+          setAuthError(true);
+          setErrorMsg(msg);
           setMessages([]);
           return;
         }
-        throw new Error(`Failed to load chat history (${res.status})`);
+        throw new Error(msg);
       }
 
       const data = await res.json();
@@ -168,6 +214,7 @@ export default function ChatPage() {
       if (!trimmed || sending) return;
 
       setErrorMsg("");
+      setAuthError(false);
       setSending(true);
       if (typeof promptText !== "string") {
         setInput("");
@@ -195,6 +242,9 @@ export default function ChatPage() {
 
         if (!res.ok) {
           const errBody = await res.json().catch(() => ({}));
+          if (res.status === 401) {
+            setAuthError(true);
+          }
           throw new Error(
             errBody?.error || errBody?.message || `Chat request failed (${res.status})`
           );
@@ -334,9 +384,17 @@ export default function ChatPage() {
         {errorMsg && (
           <div
             role="alert"
-            className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300"
           >
-            {errorMsg}
+            <span>{errorMsg}</span>
+            {authError && (
+              <a
+                href="/auth"
+                className="rounded-lg bg-red-600 px-3 py-1 text-xs font-semibold text-white hover:bg-red-700"
+              >
+                Go to Sign In
+              </a>
+            )}
           </div>
         )}
 
