@@ -1,11 +1,12 @@
-import "dotenv/config";
+﻿import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import rateLimit from "express-rate-limit";
 import { connectToMongo } from "./config/db.js";
 import systemRoutes from "./routes/system.js";
 import authRoutes from "./routes/auth.js";
-import notesRoutes from "./routes/notes.js";
+import notesAiRoutes from "./routes/notes.js";
+import notesCrudRoutes from "./routes/notesRoutes.js";
 import chatRoutes from "./routes/chat.js";
 import profileRoutes from "./routes/profile.js";
 import adminRoutes from "./routes/admin.js";
@@ -51,7 +52,8 @@ app.use((req, res, next) => {
 });
 app.use("/api", systemRoutes);
 app.use("/api/auth", authRoutes);
-app.use("/api/notes", notesRoutes);
+app.use("/api/notes", notesCrudRoutes);
+app.use("/api/notes", notesAiRoutes);
 app.use("/api/chat", aiLimiter);
 app.use("/api/ai", aiLimiter);
 app.use("/api", chatRoutes);
