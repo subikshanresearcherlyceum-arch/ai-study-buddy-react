@@ -164,6 +164,15 @@ export default function NotesPage() {
   const [flipped, setFlipped] = useState(false);
   const [knownMap, setKnownMap] = useState({});
   const [loadingFlashcards, setLoadingFlashcards] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [summaryCategory, setSummaryCategory] = useState("General");
+  const [categorySummary, setCategorySummary] = useState("");
+  const [summarizing, setSummarizing] = useState(false);
+  const [flashcardDeck, setFlashcardDeck] = useState(null);
+  const [cardIndex, setCardIndex] = useState(0);
+  const [flipped, setFlipped] = useState(false);
+  const [knownMap, setKnownMap] = useState({});
+  const [loadingFlashcards, setLoadingFlashcards] = useState(false);
   const [title, setTitle] = useState("");
   const [subject, setSubject] = useState("DBMS");
   const [content, setContent] = useState("");
@@ -419,6 +428,82 @@ export default function NotesPage() {
         method: "POST",
         headers,
         credentials: "include",
+        body: JSON.stringify({ title: note.title, content: note.content, category: note.subject || "General" })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || data?.message || "Failed to generate flashcards");
+      const cards = Array.isArray(data?.flashcards)
+        ? data.flashcards
+        : Array.isArray(data?.cards)
+        ? data.cards
+        : [
+            { q: `What is the core concept of "${note.title}"?`, a: note.content.slice(0, 220) },
+            { q: `Key revision point from ${note.subject || "this note"}?`, a: note.content }
+          ];
+      setFlashcardDeck({ title: note.title, cards });
+      setCardIndex(0);
+      setFlipped(false);
+      setKnownMap({});
+    } catch (err) {
+      setErrorMsg(err?.message || "Unable to generate flashcards.");
+    } finally {
+      setLoadingFlashcards(false);
+    }
+  };
+
+  const handleSummarizeCategory = async () => {
+    setErrorMsg("");
+    setSummarizing(true);
+    try {
+      const targetCat = summaryCategory.trim() || "General";
+      const headers = { "Content-Type": "application/json" };
+      const token = localStorage.getItem("token") || localStorage.getItem("authToken") || "";
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`${API_BASE_URL}/api/notes/ai/summarize-category`, {
+        method: "POST",
+        headers,
+        credentials: "include",
+        body: JSON.stringify({ category: targetCat })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const fallback = notes
+          .filter((n) => (n.subject || "General").toLowerCase().includes(targetCat.toLowerCase()))
+          .map((n) => `? ${n.title}: ${n.content}`)
+          .join("\n");
+        if (fallback) {
+          setCategorySummary(`Summary for ${targetCat}:\n${fallback}`);
+          return;
+        }
+        throw new Error(data?.error || data?.message || "Failed to summarize category");
+      }
+      setCategorySummary(data?.summary || data?.result || JSON.stringify(data));
+    } catch (err) {
+      setErrorMsg(err?.message || "Unable to summarize category.");
+    } finally {
+      setSummarizing(false);
+    }
+  };
+
+  const NOTES_PER_PAGE = 3;
+  const totalPages = Math.max(1, Math.ceil(filteredNotes.length / NOTES_PER_PAGE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedNotes = useMemo(() => {
+    const start = (safePage - 1) * NOTES_PER_PAGE;
+    return filteredNotes.slice(start, start + NOTES_PER_PAGE);
+  }, [filteredNotes, safePage]);
+
+  const handleGenerateFlashcards = async (note) => {
+    setErrorMsg("");
+    setLoadingFlashcards(true);
+    try {
+      const headers = { "Content-Type": "application/json" };
+      const token = localStorage.getItem("token") || localStorage.getItem("authToken") || "";
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`${API_BASE_URL}/api/notes/ai/flashcards`, {
+        method: "POST",
+        headers,
+        credentials: "include",
         body: JSON.stringify({
           title: note.title,
           content: note.content,
@@ -546,6 +631,128 @@ export default function NotesPage() {
           </div>
         )}
 
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Category Summary:
+            </span>
+            <input
+              type="text"
+              value={summaryCategory}
+              onChange={(e) => setSummaryCategory(e.target.value)}
+              placeholder="Category (e.g., General)"
+              className="w-40 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+            <button
+              type="button"
+              onClick={handleSummarizeCategory}
+              disabled={summarizing}
+              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              {summarizing ? "Summarizing..." : "Summarize Category"}
+            </button>
+          </div>
+          {categorySummary && (
+            <button
+              type="button"
+              onClick={() => setCategorySummary("")}
+              className="text-xs font-medium text-slate-500 hover:underline"
+            >
+              Dismiss Summary
+            </button>
+          )}
+          {categorySummary && (
+            <div className="w-full whitespace-pre-wrap rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 text-xs leading-relaxed text-slate-800 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-slate-200">
+              {categorySummary}
+            </div>
+          )}
+        </div>
+
+        {flashcardDeck && Array.isArray(flashcardDeck.cards) && flashcardDeck.cards.length > 0 && (
+          <div className="rounded-2xl border border-indigo-300 bg-white p-5 shadow-sm dark:border-indigo-800 dark:bg-slate-900">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold">Flashcards: {flashcardDeck.title}</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Card {cardIndex + 1} of {flashcardDeck.cards.length} ? Known:{" "}
+                  {Object.values(knownMap).filter((v) => v === "know").length} ? Don&apos;t Know:{" "}
+                  {Object.values(knownMap).filter((v) => v === "dont_know").length}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFlashcardDeck(null)}
+                className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium dark:border-slate-700"
+              >
+                Close
+              </button>
+            </div>
+            <div
+              onClick={() => setFlipped((f) => !f)}
+              className="cursor-pointer rounded-xl border border-slate-200 bg-slate-50 p-5 text-sm dark:border-slate-800 dark:bg-slate-800/70"
+            >
+              <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-300">
+                {flipped ? "Answer (Click to flip to Question)" : "Question (Click to flip to Answer)"}
+              </div>
+              <div className="whitespace-pre-wrap font-medium">
+                {flipped
+                  ? flashcardDeck.cards[cardIndex]?.a || flashcardDeck.cards[cardIndex]?.answer || ""
+                  : flashcardDeck.cards[cardIndex]?.q || flashcardDeck.cards[cardIndex]?.question || ""}
+              </div>
+            </div>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setKnownMap((prev) => ({ ...prev, [cardIndex]: "know" }));
+                    setFlipped(false);
+                    setCardIndex((i) => (i + 1 < flashcardDeck.cards.length ? i + 1 : 0));
+                  }}
+                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                >
+                  Know
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setKnownMap((prev) => ({ ...prev, [cardIndex]: "dont_know" }));
+                    setFlipped(false);
+                    setCardIndex((i) => (i + 1 < flashcardDeck.cards.length ? i + 1 : 0));
+                  }}
+                  className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+                >
+                  Don&apos;t Know
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={cardIndex === 0}
+                  onClick={() => {
+                    setFlipped(false);
+                    setCardIndex((i) => Math.max(0, i - 1));
+                  }}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-40 dark:border-slate-700"
+                >
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={cardIndex >= flashcardDeck.cards.length - 1}
+                  onClick={() => {
+                    setFlipped(false);
+                    setCardIndex((i) => Math.min(flashcardDeck.cards.length - 1, i + 1));
+                  }}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-40 dark:border-slate-700"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <form
             onSubmit={handleSaveNote}
@@ -647,7 +854,7 @@ export default function NotesPage() {
               </div>
             ) : (
               <div className="flex flex-col gap-3">
-                {filteredNotes.map((note) => (
+                {paginatedNotes.map((note) => (
                   <article
                     key={note.id}
                     className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-800/60"
@@ -661,6 +868,14 @@ export default function NotesPage() {
                       </div>
 
                       <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={loadingFlashcards}
+                          onClick={() => handleGenerateFlashcards(note)}
+                          className="rounded-lg border border-indigo-300 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50 dark:border-indigo-800 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
+                        >
+                          Flashcards
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleEditClick(note)}
@@ -684,6 +899,29 @@ export default function NotesPage() {
                     </p>
                   </article>
                 ))}
+                <div className="mt-2 flex items-center justify-between border-t border-slate-200 pt-3 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-400">
+                  <span>
+                    Page {safePage} of {totalPages}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      className="rounded-lg border border-slate-300 px-3 py-1 font-medium disabled:opacity-40 dark:border-slate-700"
+                    >
+                      Prev
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                      className="rounded-lg border border-slate-300 px-3 py-1 font-medium disabled:opacity-40 dark:border-slate-700"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
           </div>

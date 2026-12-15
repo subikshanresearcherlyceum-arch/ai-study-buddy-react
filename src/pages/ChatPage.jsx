@@ -250,6 +250,8 @@ export default function ChatPage() {
   const [sending, setSending] = useState(false);
   const [availableNotes, setAvailableNotes] = useState([]);
   const [selectedNoteIds, setSelectedNoteIds] = useState([]);
+  const [availableNotes, setAvailableNotes] = useState([]);
+  const [selectedNoteIds, setSelectedNoteIds] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
   const [authError, setAuthError] = useState(false);
@@ -325,6 +327,38 @@ export default function ChatPage() {
   }, [fetchHistory]);
 
   useEffect(() => {
+    let active = true;
+    const baseUrl = (import.meta.env.VITE_API_BASE_URL || API_ORIGIN || "").replace(/\/+$/, "");
+    fetch(`${baseUrl}/api/notes`, {
+      headers: buildHeaders(),
+      credentials: "include"
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!active || !d) return;
+        const raw = Array.isArray(d) ? d : Array.isArray(d?.notes) ? d.notes : Array.isArray(d?.data?.notes) ? d.data.notes : [];
+        setAvailableNotes(
+          raw.map((n, idx) => ({
+            id: String(n.id ?? n._id ?? idx),
+            title: String(n.title || "Untitled Note"),
+            subject: String(n.subject || n.category || "General"),
+            content: String(n.content || "")
+          }))
+        );
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  const toggleNoteSelection = useCallback((noteId) => {
+    setSelectedNoteIds((prev) => {
+      if (prev.includes(noteId)) return prev.filter((id) => id !== noteId);
+      if (prev.length >= 3) return prev;
+      return [...prev, noteId];
+    });
+  }, []);
+
+  useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, sending]);
 
@@ -341,9 +375,11 @@ export default function ChatPage() {
       }
 
       const userMsg = createMessage("user", trimmed, { subject });
+      const chosenNotes = availableNotes.filter((n) => selectedNoteIds.includes(n.id));
       const assistantPlaceholder = createMessage("assistant", "", {
         subject,
-        pending: true
+        pending: true,
+        referencedNotes: chosenNotes.map((n) => ({ id: n.id, title: n.title }))
       });
 
       setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
@@ -359,10 +395,13 @@ export default function ChatPage() {
           headers: buildHeaders(),
           credentials: "include",
           body: JSON.stringify({
-            message: trimmed,
+            message: chosenNotes.length
+              ? `${trimmed}\n\n[Use these selected notes: ${chosenNotes.map((n) => `"${n.title}": ${n.content.slice(0, 600)}`).join(" | ")}]`
+              : trimmed,
             prompt: trimmed,
             question: trimmed,
-            subject
+            subject,
+            selectedNoteIds: chosenNotes.map((n) => n.id)
           })
         }));
 
@@ -572,7 +611,24 @@ export default function ChatPage() {
                     {msg.pending && !msg.content ? (
                       <span className="italic opacity-75">Thinking...</span>
                     ) : (
-                      <div>{msg.content}</div>
+                      <>
+                        <div>{msg.content}</div>
+                        {!isUser && !msg.isError && Array.isArray(msg.referencedNotes) && msg.referencedNotes.length > 0 && (
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-slate-200/70 pt-2 dark:border-slate-700/70">
+                            <span className="text-[11px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-300">
+                              Referenced Notes:
+                            </span>
+                            {msg.referencedNotes.map((rn) => (
+                              <span
+                                key={rn.id}
+                                className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-medium text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200"
+                              >
+                                {rn.title}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
@@ -580,6 +636,50 @@ export default function ChatPage() {
             })
           )}
           <div ref={bottomRef} />
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Ask using these notes ({selectedNoteIds.length}/3 selected)
+            </span>
+            {selectedNoteIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedNoteIds([])}
+                className="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+              >
+                Clear selection
+              </button>
+            )}
+          </div>
+          {availableNotes.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              No saved notes found yet. Create notes on the Notes page to attach up to 3 notes.
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {availableNotes.map((n) => {
+                const isSel = selectedNoteIds.includes(n.id);
+                const isMax = !isSel && selectedNoteIds.length >= 3;
+                return (
+                  <button
+                    key={n.id}
+                    type="button"
+                    disabled={isMax}
+                    onClick={() => toggleNoteSelection(n.id)}
+                    className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                      isSel
+                        ? "border-indigo-600 bg-indigo-600 text-white"
+                        : "border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    }`}
+                  >
+                    {isSel ? "? " : "+ "}{n.title}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <form
