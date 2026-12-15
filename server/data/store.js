@@ -569,3 +569,27 @@ export async function getSystemAdminStats() {
     recentSecurityEvents: mem.securityLogs.slice(0, 15),
   };
 }
+export async function getUserNotes(userId, { includeTrash = false } = {}) {
+  const res = await listNotes(userId, { trash: includeTrash, page: 1, limit: 200 });
+  return Array.isArray(res?.notes) ? res.notes : [];
+}
+
+export async function getNoteByIdForUser(userId, noteId) {
+  return getNoteById(userId, noteId);
+}
+
+export async function getSharedNoteByShareId(shareId) {
+  return getNoteByShareId(shareId);
+}
+
+export async function createNoteRecord(noteObj) {
+  return createNote(noteObj?.userId, noteObj || {});
+}
+
+export async function updateNoteRecord(userId, noteId, updates) {
+  return updateNote(userId, noteId, updates);
+}
+
+export async function permanentDeleteNoteRecord(userId, noteId) {
+  return deleteNote(userId, noteId);
+}
