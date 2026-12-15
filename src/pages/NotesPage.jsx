@@ -476,10 +476,6 @@ export default function NotesPage() {
     }
   };
 
-  const NOTES_PER_PAGE = 3;
-  const totalPages = Math.max(1, Math.ceil(filteredNotes.length / NOTES_PER_PAGE));
-  const safePage = Math.min(currentPage, totalPages);
-  const paginatedNotes = useMemo(() => {
     const start = (safePage - 1) * NOTES_PER_PAGE;
     return filteredNotes.slice(start, start + NOTES_PER_PAGE);
   }, [filteredNotes, safePage]);
