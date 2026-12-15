@@ -1,4 +1,4 @@
-import crypto from "crypto";
+﻿import crypto from "crypto";
 import { isMongoConnected } from "../config/db.js";
 import { UserModel } from "../models/User.js";
 import { NoteModel } from "../models/Note.js";
@@ -222,9 +222,18 @@ export async function listNotes(userId, { trash = false, page = 1, limit = 50, d
   };
 }
 
+function buildNoteFilter(userId, noteId) {
+  const idStr = String(noteId || "").trim();
+  const orClauses = [{ id: idStr }];
+  if (/^[a-fA-F0-9]{24}$/.test(idStr)) {
+    orClauses.push({ _id: idStr });
+  }
+  return { userId, $or: orClauses };
+}
+
 export async function getNoteById(userId, noteId) {
   if (isMongoConnected()) {
-    return NoteModel.findOne({ id: noteId, userId }).lean();
+    return NoteModel.findOne(buildNoteFilter(userId, noteId)).lean();
   }
   return mem.notes.find((n) => n.id === noteId && n.userId === userId) || null;
 }
@@ -304,8 +313,7 @@ export async function updateNote(userId, noteId, updates) {
   };
 
   if (isMongoConnected()) {
-    return NoteModel.findOneAndUpdate(
-      { id: noteId, userId },
+    return NoteModel.findOneAndUpdate(buildNoteFilter(userId, noteId),
       { $set: nextFields },
       { new: true }
     ).lean();
@@ -319,7 +327,7 @@ export async function updateNote(userId, noteId, updates) {
 
 export async function deleteNote(userId, noteId) {
   if (isMongoConnected()) {
-    const res = await NoteModel.deleteOne({ id: noteId, userId });
+    const res = await NoteModel.deleteOne(buildNoteFilter(userId, noteId));
     return res.deletedCount > 0;
   }
   const before = mem.notes.length;
