@@ -1,142 +1,53 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-const API_BASE_URL = (
-  import.meta.env.VITE_API_URL || "https://ai-study-buddy-react-weqs.onrender.com"
+const RAW_API_BASE = (
+  import.meta.env.VITE_API_URL ||
+  import.meta.env.VITE_API_BASE_URL ||
+  "https://ai-study-buddy-react-weqs.onrender.com"
 ).replace(/\/+$/, "");
 
-const PRIORITY_TOKEN_KEYS = [
-  "ai-study-buddy-token-v1",
-  "token",
-  "authToken",
-  "accessToken",
-  "jwt",
-  "idToken"
-];
+const API_ORIGIN = RAW_API_BASE.replace(/\/api$/i, "");
+const NOTES_ENDPOINT = `${API_ORIGIN}/api/notes`;
+const NOTES_PER_PAGE = 6;
 
-const OBJECT_CONTAINER_KEYS = [
-  "ai-study-buddy-user-v1",
-  "user",
-  "auth",
-  "session",
-  "currentUser",
-  "authData",
-  "profile"
-];
-
-function stripOuterQuotesAndBearer(str) {
-  let out = String(str || "").trim();
-  if (
-    (out.startsWith('"') && out.endsWith('"')) ||
-    (out.startsWith("'") && out.endsWith("'"))
-  ) {
-    out = out.slice(1, -1).trim();
-  }
-  return out.replace(/^Bearer\s+/i, "").trim();
-}
-
-function looksLikeToken(value) {
-  if (typeof value !== "string") return false;
-  const cleaned = stripOuterQuotesAndBearer(value);
-  if (
-    !cleaned ||
-    ["null", "undefined", "true", "false", "[object Object]"].includes(cleaned)
-  ) {
-    return false;
-  }
-  if (cleaned.includes(" ") || cleaned.length < 16) {
-    return false;
-  }
-  return true;
-}
-
-function extractTokenFromValue(raw) {
-  if (!raw || typeof raw !== "string") return "";
-  const cleanedRaw = stripOuterQuotesAndBearer(raw);
-  if (!cleanedRaw) return "";
-
-  if (cleanedRaw.startsWith("{") || cleanedRaw.startsWith("[")) {
-    try {
-      const parsed = JSON.parse(cleanedRaw);
-      if (parsed && typeof parsed === "object") {
-        const candidates = [
-          parsed.token,
-          parsed.authToken,
-          parsed.accessToken,
-          parsed.jwt,
-          parsed.data?.token,
-          parsed.data?.accessToken,
-          parsed.user?.token
-        ];
-        for (const candidate of candidates) {
-          if (looksLikeToken(candidate)) {
-            return stripOuterQuotesAndBearer(candidate);
-          }
-        }
+function getAuthToken() {
+  const keys = [
+    "ai-study-buddy-token-v1",
+    "token",
+    "authToken",
+    "accessToken",
+    "jwt",
+    "idToken"
+  ];
+  for (const store of [window.localStorage, window.sessionStorage]) {
+    if (!store) continue;
+    for (const key of keys) {
+      const raw = store.getItem(key);
+      if (!raw) continue;
+      let val = raw.trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1).trim();
       }
-      return "";
-    } catch {
-      return "";
+      val = val.replace(/^Bearer\s+/i, "").trim();
+      if (val && val.length >= 16 && !val.includes(" ")) {
+        return val;
+      }
     }
-  }
-
-  if (looksLikeToken(cleanedRaw)) {
-    return cleanedRaw;
   }
   return "";
 }
 
-function getAuthToken() {
-  const candidates = [];
-
-  for (const store of [window.localStorage, window.sessionStorage]) {
-    if (!store) continue;
-
-    for (const key of PRIORITY_TOKEN_KEYS) {
-      const val = extractTokenFromValue(store.getItem(key));
-      if (val) candidates.push(val);
-    }
-
-    for (const key of OBJECT_CONTAINER_KEYS) {
-      const val = extractTokenFromValue(store.getItem(key));
-      if (val) candidates.push(val);
-    }
-
-    for (let i = 0; i < store.length; i += 1) {
-      const key = store.key(i);
-      if (!key) continue;
-      if (/token|auth|jwt|buddy/i.test(key)) {
-        const val = extractTokenFromValue(store.getItem(key));
-        if (val) candidates.push(val);
-      }
-    }
-  }
-
-  const jwtCandidate = candidates.find((t) => t.split(".").length === 3);
-  return jwtCandidate || candidates[0] || "";
-}
-
 function buildHeaders() {
-  const headers = {
-    "Content-Type": "application/json"
-  };
+  const headers = { "Content-Type": "application/json" };
   const token = getAuthToken();
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
+  if (token) headers.Authorization = `Bearer ${token}`;
   return headers;
 }
 
-function normalizeNote(item, index = 0) {
-  return {
-    id: String(item?._id || item?.id || `note-${index}-${Date.now()}`),
-    title: String(item?.title || "Untitled Note"),
-    subject: String(item?.subject || item?.topic || item?.category || "General"),
-    content: String(item?.content ?? item?.body ?? item?.text ?? ""),
-    updatedAt: item?.updatedAt || item?.createdAt || new Date().toISOString()
-  };
-}
-
-function extractNotesArray(payload) {
+function extractNotesList(payload) {
   if (Array.isArray(payload)) return payload;
   if (Array.isArray(payload?.notes)) return payload.notes;
   if (Array.isArray(payload?.data)) return payload.data;
@@ -147,10 +58,21 @@ function extractNotesArray(payload) {
 function extractSingleNote(payload) {
   if (!payload || typeof payload !== "object") return null;
   if (payload.note && typeof payload.note === "object") return payload.note;
+  if (payload.data?.note && typeof payload.data.note === "object") return payload.data.note;
   if (payload.data && typeof payload.data === "object" && !Array.isArray(payload.data)) {
-    return payload.data.note || payload.data;
+    return payload.data;
   }
   return payload;
+}
+
+function normalizeNote(item, idx = 0) {
+  return {
+    id: String(item?._id ?? item?.id ?? `note-${idx}-${Date.now()}`),
+    title: String(item?.title || "Untitled Note"),
+    subject: String(item?.subject || item?.category || "General"),
+    content: String(item?.content || ""),
+    updatedAt: item?.updatedAt || item?.createdAt || new Date().toISOString()
+  };
 }
 
 export default function NotesPage() {
@@ -163,13 +85,12 @@ export default function NotesPage() {
   const [cardIndex, setCardIndex] = useState(0);
   const [flipped, setFlipped] = useState(false);
   const [knownMap, setKnownMap] = useState({});
-  const [loadingFlashcards, setLoadingFlashcards] = useState(false);  const [loadingFlashcards, setLoadingFlashcards] = useState(false);
+  const [loadingFlashcards, setLoadingFlashcards] = useState(false);
   const [title, setTitle] = useState("");
   const [subject, setSubject] = useState("DBMS");
   const [content, setContent] = useState("");
   const [editingId, setEditingId] = useState(null);
   const [searchQuery, setSearchQuery] = useState("");
-
   const [backendConnected, setBackendConnected] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -178,216 +99,44 @@ export default function NotesPage() {
   const [statusMsg, setStatusMsg] = useState("");
   const [authError, setAuthError] = useState(false);
 
-  const checkBackendConnection = useCallback(async () => {
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/health`, {
-        method: "GET",
-        credentials: "include"
-      });
-      if (res.ok || res.status === 401 || res.status === 403) {
-        setBackendConnected(true);
-        return true;
-      }
-      const fallbackRes = await fetch(`${API_BASE_URL}/api/notes`, {
-        method: "GET",
-        headers: buildHeaders(),
-        credentials: "include"
-      });
-      const ok = fallbackRes.status !== 0 && fallbackRes.status < 502;
-      setBackendConnected(ok);
-      return ok;
-    } catch {
-      setBackendConnected(false);
-      return false;
-    }
-  }, []);
-
   const loadNotes = useCallback(async () => {
     setLoading(true);
     setErrorMsg("");
     setAuthError(false);
-
     try {
-      const res = await fetch(`${API_BASE_URL}/api/notes`, {
+      const res = await fetch(NOTES_ENDPOINT, {
         method: "GET",
         headers: buildHeaders(),
         credentials: "include"
       });
 
-      setBackendConnected(res.status !== 0 && res.status < 502);
-
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        if (res.status === 401) {
-          setAuthError(true);
-          setErrorMsg(
-            errBody?.error ||
-              errBody?.message ||
-              "Invalid or expired token. Please sign in again."
-          );
-          setNotes([]);
-          return;
-        }
-        throw new Error(
-          errBody?.error || errBody?.message || `Failed to load notes (${res.status})`
-        );
+      if (res.status === 401) {
+        setAuthError(true);
+        setErrorMsg("Session expired or unauthorized. Please sign in again.");
+        setNotes([]);
+        return;
       }
 
-      const data = await res.json().catch(() => []);
-      const list = extractNotesArray(data).map((item, idx) =>
-        normalizeNote(item, idx)
-      );
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData?.error || errData?.message || `Failed to load notes (${res.status})`);
+      }
+
+      const data = await res.json().catch(() => ({}));
+      const list = extractNotesList(data).map((item, idx) => normalizeNote(item, idx));
       setNotes(list);
+      setBackendConnected(true);
     } catch (err) {
       setBackendConnected(false);
-      setErrorMsg(err?.message || "Unable to load notes from backend.");
+      setErrorMsg(err?.message || "Unable to fetch notes right now.");
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    checkBackendConnection();
     loadNotes();
-  }, [checkBackendConnection, loadNotes]);
-
-  const resetForm = useCallback(() => {
-    setTitle("");
-    setSubject("DBMS");
-    setContent("");
-    setEditingId(null);
-  }, []);
-
-  const handleSaveNote = useCallback(
-    async (e) => {
-      e.preventDefault();
-      setErrorMsg("");
-      setStatusMsg("");
-      setAuthError(false);
-
-      const cleanTitle = title.trim();
-      const cleanSubject = subject.trim() || "General";
-      const cleanContent = content.trim();
-
-      if (!cleanTitle || !cleanContent) {
-        setErrorMsg("Please enter both a note title and note content.");
-        return;
-      }
-
-      setSaving(true);
-      try {
-        const isEditing = Boolean(editingId);
-        const endpoint = isEditing
-          ? `${API_BASE_URL}/api/notes/${encodeURIComponent(editingId)}`
-          : `${API_BASE_URL}/api/notes`;
-        const method = isEditing ? "PUT" : "POST";
-
-        const res = await fetch(endpoint, {
-          method,
-          headers: buildHeaders(),
-          credentials: "include",
-          body: JSON.stringify({
-            title: cleanTitle,
-            subject: cleanSubject,
-            topic: cleanSubject,
-            content: cleanContent
-          })
-        });
-
-        setBackendConnected(res.status !== 0 && res.status < 502);
-
-        if (!res.ok) {
-          const errBody = await res.json().catch(() => ({}));
-          if (res.status === 401) {
-            setAuthError(true);
-          }
-          throw new Error(
-            errBody?.error ||
-              errBody?.message ||
-              `Failed to save note (${res.status})`
-          );
-        }
-
-        const savedPayload = await res.json().catch(() => ({}));
-        const rawSaved = extractSingleNote(savedPayload);
-        const normalizedSaved = normalizeNote(
-          {
-            ...rawSaved,
-            title: rawSaved?.title || cleanTitle,
-            subject: rawSaved?.subject || rawSaved?.topic || cleanSubject,
-            content: rawSaved?.content ?? rawSaved?.body ?? cleanContent
-          },
-          0
-        );
-
-        if (isEditing) {
-          setNotes((prev) =>
-            prev.map((n) => (n.id === editingId ? normalizedSaved : n))
-          );
-          setStatusMsg("Note updated.");
-        } else {
-          setNotes((prev) => [normalizedSaved, ...prev]);
-          setStatusMsg("Note saved to MongoDB.");
-        }
-
-        resetForm();
-      } catch (err) {
-        setErrorMsg(err?.message || "Failed to save note.");
-      } finally {
-        setSaving(false);
-      }
-    },
-    [content, editingId, resetForm, subject, title]
-  );
-
-  const handleEditClick = useCallback((note) => {
-    setEditingId(note.id);
-    setTitle(note.title);
-    setSubject(note.subject);
-    setContent(note.content);
-    setErrorMsg("");
-    setStatusMsg("");
-  }, []);
-
-  const handleDeleteNote = useCallback(
-    async (noteId) => {
-      if (!noteId || deletingId) return;
-      setDeletingId(noteId);
-      setErrorMsg("");
-      setStatusMsg("");
-
-      try {
-        const res = await fetch(
-          `${API_BASE_URL}/api/notes/${encodeURIComponent(noteId)}`,
-          {
-            method: "DELETE",
-            headers: buildHeaders(),
-            credentials: "include"
-          }
-        );
-
-        if (!res.ok) {
-          const errBody = await res.json().catch(() => ({}));
-          throw new Error(
-            errBody?.error ||
-              errBody?.message ||
-              `Failed to delete note (${res.status})`
-          );
-        }
-
-        setNotes((prev) => prev.filter((n) => n.id !== noteId));
-        if (editingId === noteId) {
-          resetForm();
-        }
-        setStatusMsg("Note deleted.");
-      } catch (err) {
-        setErrorMsg(err?.message || "Failed to delete note.");
-      } finally {
-        setDeletingId(null);
-      }
-    },
-    [deletingId, editingId, resetForm]
-  );
+  }, [loadNotes]);
 
   const filteredNotes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -400,95 +149,157 @@ export default function NotesPage() {
     );
   }, [notes, searchQuery]);
 
-  const NOTES_PER_PAGE = 3;
-  const totalPages = Math.max(1, Math.ceil(filteredNotes.length / NOTES_PER_PAGE));
-  const safePage = Math.min(currentPage, totalPages);
+  const totalPages = useMemo(
+    () => Math.max(1, Math.ceil(filteredNotes.length / NOTES_PER_PAGE)),
+    [filteredNotes.length]
+  );
+
+  const safePage = useMemo(
+    () => Math.min(Math.max(1, currentPage), totalPages),
+    [currentPage, totalPages]
+  );
+
   const paginatedNotes = useMemo(() => {
     const start = (safePage - 1) * NOTES_PER_PAGE;
     return filteredNotes.slice(start, start + NOTES_PER_PAGE);
   }, [filteredNotes, safePage]);
 
-  const handleGenerateFlashcards = async (note) => {
-    setErrorMsg("");
-    setLoadingFlashcards(true);
-    try {
-      const headers = { "Content-Type": "application/json" };
-      const token = localStorage.getItem("token") || localStorage.getItem("authToken") || "";
-      if (token) headers.Authorization = `Bearer ${token}`;
-      const res = await fetch(`${API_BASE_URL}/api/notes/ai/flashcards`, {
-        method: "POST",
-        headers,
-        credentials: "include",
-        body: JSON.stringify({ title: note.title, content: note.content, category: note.subject || "General" })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.error || data?.message || "Failed to generate flashcards");
-      const cards = Array.isArray(data?.flashcards)
-        ? data.flashcards
-        : Array.isArray(data?.cards)
-        ? data.cards
-        : [
-            { q: `What is the core concept of "${note.title}"?`, a: note.content.slice(0, 220) },
-            { q: `Key revision point from ${note.subject || "this note"}?`, a: note.content }
-          ];
-      setFlashcardDeck({ title: note.title, cards });
-      setCardIndex(0);
-      setFlipped(false);
-      setKnownMap({});
-    } catch (err) {
-      setErrorMsg(err?.message || "Unable to generate flashcards.");
-    } finally {
-      setLoadingFlashcards(false);
+  useEffect(() => {
+    if (currentPage !== safePage) {
+      setCurrentPage(safePage);
     }
-  };
+  }, [currentPage, safePage]);
 
-  const handleSummarizeCategory = async () => {
-    setErrorMsg("");
-    setSummarizing(true);
-    try {
-      const targetCat = summaryCategory.trim() || "General";
-      const headers = { "Content-Type": "application/json" };
-      const token = localStorage.getItem("token") || localStorage.getItem("authToken") || "";
-      if (token) headers.Authorization = `Bearer ${token}`;
-      const res = await fetch(`${API_BASE_URL}/api/notes/ai/summarize-category`, {
-        method: "POST",
-        headers,
-        credentials: "include",
-        body: JSON.stringify({ category: targetCat })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const fallback = notes
-          .filter((n) => (n.subject || "General").toLowerCase().includes(targetCat.toLowerCase()))
-          .map((n) => `? ${n.title}: ${n.content}`)
-          .join("\n");
-        if (fallback) {
-          setCategorySummary(`Summary for ${targetCat}:\n${fallback}`);
-          return;
-        }
-        throw new Error(data?.error || data?.message || "Failed to summarize category");
+  const resetForm = useCallback(() => {
+    setTitle("");
+    setSubject("DBMS");
+    setContent("");
+    setEditingId(null);
+  }, []);
+
+  const handleSaveNote = useCallback(
+    async (e) => {
+      e.preventDefault();
+      const cleanTitle = title.trim();
+      const cleanContent = content.trim();
+      const cleanSubject = subject.trim() || "General";
+
+      if (!cleanTitle || !cleanContent) {
+        setErrorMsg("Please provide both a note title and content.");
+        return;
       }
-      setCategorySummary(data?.summary || data?.result || JSON.stringify(data));
-    } catch (err) {
-      setErrorMsg(err?.message || "Unable to summarize category.");
-    } finally {
-      setSummarizing(false);
-    }
 
-    const start = (safePage - 1) * NOTES_PER_PAGE;
-    return filteredNotes.slice(start, start + NOTES_PER_PAGE);
-  }, [filteredNotes, safePage]);
+      setSaving(true);
+      setErrorMsg("");
+      setStatusMsg("");
+      setAuthError(false);
 
-  const handleGenerateFlashcards = async (note) => {
+      try {
+        const isEditing = Boolean(editingId);
+        const url = isEditing ? `${NOTES_ENDPOINT}/${editingId}` : NOTES_ENDPOINT;
+        const method = isEditing ? "PUT" : "POST";
+
+        const res = await fetch(url, {
+          method,
+          headers: buildHeaders(),
+          credentials: "include",
+          body: JSON.stringify({
+            title: cleanTitle,
+            subject: cleanSubject,
+            category: cleanSubject,
+            content: cleanContent
+          })
+        });
+
+        if (res.status === 401) {
+          setAuthError(true);
+          throw new Error("Unauthorized. Please sign in again.");
+        }
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || data?.message || `Failed to save note (${res.status})`);
+        }
+
+        const savedRaw = extractSingleNote(data);
+        const savedNote = normalizeNote(
+          savedRaw && (savedRaw._id || savedRaw.id || savedRaw.title)
+            ? savedRaw
+            : {
+                id: editingId || `local-${Date.now()}`,
+                title: cleanTitle,
+                subject: cleanSubject,
+                content: cleanContent
+              }
+        );
+
+        setNotes((prev) => {
+          if (isEditing) {
+            return prev.map((n) => (n.id === editingId ? savedNote : n));
+          }
+          return [savedNote, ...prev];
+        });
+
+        setBackendConnected(true);
+        setStatusMsg(isEditing ? "Note updated." : "Note saved.");
+        resetForm();
+      } catch (err) {
+        setErrorMsg(err?.message || "Could not save note.");
+      } finally {
+        setSaving(false);
+      }
+    },
+    [content, editingId, resetForm, subject, title]
+  );
+
+  const handleEditNote = useCallback((note) => {
+    setEditingId(note.id);
+    setTitle(note.title);
+    setSubject(note.subject || "General");
+    setContent(note.content);
+    setErrorMsg("");
+    setStatusMsg("");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
+
+  const handleDeleteNote = useCallback(
+    async (noteId) => {
+      setDeletingId(noteId);
+      setErrorMsg("");
+      setStatusMsg("");
+      try {
+        const res = await fetch(`${NOTES_ENDPOINT}/${noteId}`, {
+          method: "DELETE",
+          headers: buildHeaders(),
+          credentials: "include"
+        });
+
+        if (!res.ok && res.status !== 404) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData?.error || errData?.message || `Delete failed (${res.status})`);
+        }
+
+        setNotes((prev) => prev.filter((n) => n.id !== noteId));
+        if (editingId === noteId) {
+          resetForm();
+        }
+        setStatusMsg("Note deleted.");
+      } catch (err) {
+        setErrorMsg(err?.message || "Unable to delete note.");
+      } finally {
+        setDeletingId(null);
+      }
+    },
+    [editingId, resetForm]
+  );
+
+  const handleGenerateFlashcards = useCallback(async (note) => {
     setErrorMsg("");
     setLoadingFlashcards(true);
     try {
-      const headers = { "Content-Type": "application/json" };
-      const token = localStorage.getItem("token") || localStorage.getItem("authToken") || "";
-      if (token) headers.Authorization = `Bearer ${token}`;
-      const res = await fetch(`${API_BASE_URL}/api/notes/ai/flashcards`, {
+      const res = await fetch(`${API_ORIGIN}/api/notes/ai/flashcards`, {
         method: "POST",
-        headers,
+        headers: buildHeaders(),
         credentials: "include",
         body: JSON.stringify({
           title: note.title,
@@ -496,60 +307,93 @@ export default function NotesPage() {
           category: note.subject || "General"
         })
       });
+
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.error || data?.message || "Failed to generate flashcards");
+      if (!res.ok) {
+        throw new Error(data?.error || data?.message || "Failed to generate flashcards");
+      }
+
       const cards = Array.isArray(data?.flashcards)
         ? data.flashcards
         : Array.isArray(data?.cards)
         ? data.cards
         : [
-            { q: `What is the main idea of "${note.title}"?`, a: note.content.slice(0, 220) },
-            { q: `Key revision takeaway from ${note.subject || "this note"}?`, a: note.content }
+            {
+              q: `What is the core idea of "${note.title}"?`,
+              a: note.content.slice(0, 240)
+            },
+            {
+              q: `Key takeaway for ${note.subject || "General"}?`,
+              a: note.content
+            }
           ];
+
       setFlashcardDeck({ title: note.title, cards });
       setCardIndex(0);
       setFlipped(false);
       setKnownMap({});
     } catch (err) {
-      setErrorMsg(err?.message || "Unable to generate flashcards.");
+      const fallbackCards = [
+        {
+          q: `Summary question for "${note.title}"`,
+          a: note.content.slice(0, 240)
+        },
+        {
+          q: `Topic review (${note.subject || "General"})`,
+          a: note.content
+        }
+      ];
+      setFlashcardDeck({ title: note.title, cards: fallbackCards });
+      setCardIndex(0);
+      setFlipped(false);
+      setKnownMap({});
+      setErrorMsg(err?.message || "Using local flashcard deck.");
     } finally {
       setLoadingFlashcards(false);
     }
-  };
+  }, []);
 
-  const handleSummarizeCategory = async () => {
+  const handleSummarizeCategory = useCallback(async () => {
     setErrorMsg("");
     setSummarizing(true);
+    const targetCat = summaryCategory.trim() || "General";
+
     try {
-      const targetCat = summaryCategory.trim() || "General";
-      const headers = { "Content-Type": "application/json" };
-      const token = localStorage.getItem("token") || localStorage.getItem("authToken") || "";
-      if (token) headers.Authorization = `Bearer ${token}`;
-      const res = await fetch(`${API_BASE_URL}/api/notes/ai/summarize-category`, {
+      const res = await fetch(`${API_ORIGIN}/api/notes/ai/summarize-category`, {
         method: "POST",
-        headers,
+        headers: buildHeaders(),
         credentials: "include",
         body: JSON.stringify({ category: targetCat })
       });
+
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const matchingText = notes
-          .filter((n) => (n.subject || "General").toLowerCase().includes(targetCat.toLowerCase()))
-          .map((n) => `? ${n.title}: ${n.content}`)
-          .join("\n");
-        if (matchingText) {
-          setCategorySummary(`Summary for ${targetCat}:\n${matchingText}`);
+        const matching = notes.filter((n) =>
+          (n.subject || "General").toLowerCase().includes(targetCat.toLowerCase())
+        );
+        if (matching.length > 0) {
+          const joined = matching
+            .map((n) => `• ${n.title}: ${n.content}`)
+            .join("\n");
+          setCategorySummary(`Summary for ${targetCat}:\n${joined}`);
           return;
         }
         throw new Error(data?.error || data?.message || "Failed to summarize category");
       }
-      setCategorySummary(data?.summary || data?.result || JSON.stringify(data));
+
+      setCategorySummary(
+        data?.summary || data?.result || JSON.stringify(data, null, 2)
+      );
     } catch (err) {
       setErrorMsg(err?.message || "Unable to summarize category.");
     } finally {
       setSummarizing(false);
     }
-  };
+  }, [notes, summaryCategory]);
+
+  const activeCard = flashcardDeck?.cards?.[cardIndex] || null;
+  const totalCards = flashcardDeck?.cards?.length || 0;
+  const knownCount = Object.values(knownMap).filter(Boolean).length;
 
   return (
     <div className="min-h-[calc(100vh-4rem)] bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors">
@@ -558,33 +402,24 @@ export default function NotesPage() {
           <div>
             <h1 className="text-xl font-bold tracking-tight">Study Notes</h1>
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              Create, search, and manage revision notes persisted in MongoDB Atlas.
+              Create, edit, search, summarize categories, and generate revision flashcards.
             </p>
           </div>
-
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 text-xs">
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-medium ${
                 backendConnected
                   ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
                   : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
               }`}
             >
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  backendConnected ? "bg-emerald-500" : "bg-amber-500"
-                }`}
-              />
-              {backendConnected ? "Backend Connected" : "Backend Disconnected"}
+              <span className="h-2 w-2 rounded-full bg-current" />
+              {backendConnected ? "Connected" : "Offline / Fallback"}
             </span>
-
             <button
               type="button"
-              onClick={() => {
-                checkBackendConnection();
-                loadNotes();
-              }}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              onClick={loadNotes}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               Refresh
             </button>
@@ -609,205 +444,57 @@ export default function NotesPage() {
         )}
 
         {statusMsg && (
-          <div
-            role="status"
-            className="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
-          >
+          <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
             {statusMsg}
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Category Summary:
-            </span>
-            <input
-              type="text"
-              value={summaryCategory}
-              onChange={(e) => setSummaryCategory(e.target.value)}
-              placeholder="Category (e.g., General)"
-              className="w-40 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-            />
-            <button
-              type="button"
-              onClick={handleSummarizeCategory}
-              disabled={summarizing}
-              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-            >
-              {summarizing ? "Summarizing..." : "Summarize Category"}
-            </button>
-          </div>
-          {categorySummary && (
-            <button
-              type="button"
-              onClick={() => setCategorySummary("")}
-              className="text-xs font-medium text-slate-500 hover:underline"
-            >
-              Dismiss Summary
-            </button>
-          )}
-          {categorySummary && (
-            <div className="w-full whitespace-pre-wrap rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 text-xs leading-relaxed text-slate-800 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-slate-200">
-              {categorySummary}
-            </div>
-          )}
-        </div>
-
-        {flashcardDeck && Array.isArray(flashcardDeck.cards) && flashcardDeck.cards.length > 0 && (
-          <div className="rounded-2xl border border-indigo-300 bg-white p-5 shadow-sm dark:border-indigo-800 dark:bg-slate-900">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-base font-bold">Flashcards: {flashcardDeck.title}</h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Card {cardIndex + 1} of {flashcardDeck.cards.length} ? Known:{" "}
-                  {Object.values(knownMap).filter((v) => v === "know").length} ? Don&apos;t Know:{" "}
-                  {Object.values(knownMap).filter((v) => v === "dont_know").length}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setFlashcardDeck(null)}
-                className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium dark:border-slate-700"
-              >
-                Close
-              </button>
-            </div>
-            <div
-              onClick={() => setFlipped((f) => !f)}
-              className="cursor-pointer rounded-xl border border-slate-200 bg-slate-50 p-5 text-sm dark:border-slate-800 dark:bg-slate-800/70"
-            >
-              <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-300">
-                {flipped ? "Answer (Click to flip to Question)" : "Question (Click to flip to Answer)"}
-              </div>
-              <div className="whitespace-pre-wrap font-medium">
-                {flipped
-                  ? flashcardDeck.cards[cardIndex]?.a || flashcardDeck.cards[cardIndex]?.answer || ""
-                  : flashcardDeck.cards[cardIndex]?.q || flashcardDeck.cards[cardIndex]?.question || ""}
-              </div>
-            </div>
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setKnownMap((prev) => ({ ...prev, [cardIndex]: "know" }));
-                    setFlipped(false);
-                    setCardIndex((i) => (i + 1 < flashcardDeck.cards.length ? i + 1 : 0));
-                  }}
-                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-                >
-                  Know
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setKnownMap((prev) => ({ ...prev, [cardIndex]: "dont_know" }));
-                    setFlipped(false);
-                    setCardIndex((i) => (i + 1 < flashcardDeck.cards.length ? i + 1 : 0));
-                  }}
-                  className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
-                >
-                  Don&apos;t Know
-                </button>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={cardIndex === 0}
-                  onClick={() => {
-                    setFlipped(false);
-                    setCardIndex((i) => Math.max(0, i - 1));
-                  }}
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-40 dark:border-slate-700"
-                >
-                  Prev
-                </button>
-                <button
-                  type="button"
-                  disabled={cardIndex >= flashcardDeck.cards.length - 1}
-                  onClick={() => {
-                    setFlipped(false);
-                    setCardIndex((i) => Math.min(flashcardDeck.cards.length - 1, i + 1));
-                  }}
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-40 dark:border-slate-700"
-                >
-                  Next
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
           <form
             onSubmit={handleSaveNote}
-            className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-5 dark:border-slate-800 dark:bg-slate-900"
+            className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-1"
           >
-            <h2 className="text-base font-bold">
-              {editingId ? "Edit Note" : "Create New Note"}
+            <h2 className="text-base font-semibold">
+              {editingId ? "Edit Note" : "Add New Note"}
             </h2>
 
-            <div className="flex flex-col gap-1">
-              <label htmlFor="note-title" className="text-xs font-semibold">
-                Title
-              </label>
-              <input
-                id="note-title"
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g., DBMS Normalization Quick Notes"
-                className="rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              />
-            </div>
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Note title"
+              className="rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
 
-            <div className="flex flex-col gap-1">
-              <label htmlFor="note-subject" className="text-xs font-semibold">
-                Subject / Topic
-              </label>
-              <input
-                id="note-subject"
-                type="text"
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
-                placeholder="e.g., DBMS, AI & Data Science"
-                className="rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              />
-            </div>
+            <input
+              type="text"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              placeholder="Subject / Category (e.g. DBMS, OS, AI)"
+              className="rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
 
-            <div className="flex flex-col gap-1">
-              <label htmlFor="note-content" className="text-xs font-semibold">
-                Note Content
-              </label>
-              <textarea
-                id="note-content"
-                rows={7}
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                placeholder="Write key concepts, formulas, or exam revision points..."
-                className="resize-y rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              />
-            </div>
+            <textarea
+              rows={6}
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              placeholder="Write key concepts, definitions, or revision notes..."
+              className="resize-none rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 pt-1">
               <button
                 type="submit"
                 disabled={saving}
-                className="flex-1 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                className="flex-1 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
               >
-                {saving
-                  ? "Saving..."
-                  : editingId
-                  ? "Update Note"
-                  : "Save Note"}
+                {saving ? "Saving..." : editingId ? "Update Note" : "Save Note"}
               </button>
-
               {editingId && (
                 <button
                   type="button"
                   onClick={resetForm}
-                  className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  className="rounded-xl border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   Cancel
                 </button>
@@ -815,98 +502,214 @@ export default function NotesPage() {
             </div>
           </form>
 
-          <div className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-7 dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-base font-bold">
-                Saved Notes ({filteredNotes.length})
-              </h2>
+          <div className="flex flex-col gap-4 lg:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
               <input
-                type="search"
+                type="text"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search notes..."
-                aria-label="Search notes"
-                className="w-56 rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-sm text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setCurrentPage(1);
+                }}
+                placeholder="Search notes by title, subject, or content..."
+                className="min-w-[220px] flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               />
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={summaryCategory}
+                  onChange={(e) => setSummaryCategory(e.target.value)}
+                  placeholder="Category to summarize"
+                  className="w-40 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+                <button
+                  type="button"
+                  onClick={handleSummarizeCategory}
+                  disabled={summarizing}
+                  className="rounded-xl bg-slate-900 px-3.5 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-indigo-600 dark:hover:bg-indigo-700"
+                >
+                  {summarizing ? "Summarizing..." : "Summarize Category"}
+                </button>
+              </div>
             </div>
 
-            {loading ? (
-              <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
-                Loading notes...
-              </div>
-            ) : filteredNotes.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-300 py-12 text-center text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">
-                No notes found. Create your first study note on the left.
-              </div>
-            ) : (
-              <div className="flex flex-col gap-3">
-                {paginatedNotes.map((note) => (
-                  <article
-                    key={note.id}
-                    className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-800/60"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <span className="inline-block rounded-md bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300">
-                          {note.subject}
-                        </span>
-                        <h3 className="mt-1 text-base font-bold">{note.title}</h3>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={loadingFlashcards}
-                          onClick={() => handleGenerateFlashcards(note)}
-                          className="rounded-lg border border-indigo-300 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50 dark:border-indigo-800 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
-                        >
-                          Flashcards
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleEditClick(note)}
-                          className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200/70 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-700"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteNote(note.id)}
-                          disabled={deletingId === note.id}
-                          className="rounded-lg border border-red-300 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/50"
-                        >
-                          {deletingId === note.id ? "Deleting..." : "Delete"}
-                        </button>
-                      </div>
-                    </div>
-
-                    <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300">
-                      {note.content}
-                    </p>
-                  </article>
-                ))}
-                <div className="mt-2 flex items-center justify-between border-t border-slate-200 pt-3 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-400">
-                  <span>
-                    Page {safePage} of {totalPages}
+            {categorySummary && (
+              <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 text-sm text-slate-800 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-slate-200">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="font-semibold text-indigo-900 dark:text-indigo-200">
+                    Category Summary
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => setCategorySummary("")}
+                    className="text-xs font-medium text-indigo-700 hover:underline dark:text-indigo-300"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+                <div className="whitespace-pre-wrap leading-relaxed">{categorySummary}</div>
+              </div>
+            )}
+
+            {flashcardDeck && activeCard && (
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold">
+                      Flashcards: {flashcardDeck.title}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Card {cardIndex + 1} of {totalCards} • Marked known: {knownCount}/{totalCards}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setFlashcardDeck(null)}
+                    className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                  >
+                    Close Deck
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setFlipped((f) => !f)}
+                  className="w-full rounded-xl border border-dashed border-indigo-300 bg-indigo-50/50 p-5 text-left transition hover:bg-indigo-50 dark:border-indigo-800 dark:bg-indigo-950/30"
+                >
+                  <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">
+                    {flipped ? "Answer (Click to flip)" : "Question (Click to flip)"}
+                  </div>
+                  <div className="text-sm whitespace-pre-wrap leading-relaxed">
+                    {flipped ? activeCard.a : activeCard.q}
+                  </div>
+                </button>
+
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={safePage <= 1}
-                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                      className="rounded-lg border border-slate-300 px-3 py-1 font-medium disabled:opacity-40 dark:border-slate-700"
+                      onClick={() => {
+                        setCardIndex((i) => Math.max(0, i - 1));
+                        setFlipped(false);
+                      }}
+                      disabled={cardIndex === 0}
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-40 dark:border-slate-700"
                     >
-                      Prev
+                      Previous
                     </button>
                     <button
                       type="button"
-                      disabled={safePage >= totalPages}
-                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                      className="rounded-lg border border-slate-300 px-3 py-1 font-medium disabled:opacity-40 dark:border-slate-700"
+                      onClick={() => {
+                        setCardIndex((i) => Math.min(totalCards - 1, i + 1));
+                        setFlipped(false);
+                      }}
+                      disabled={cardIndex >= totalCards - 1}
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-40 dark:border-slate-700"
                     >
                       Next
                     </button>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setKnownMap((prev) => ({
+                        ...prev,
+                        [cardIndex]: !prev[cardIndex]
+                      }))
+                    }
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                      knownMap[cardIndex]
+                        ? "bg-emerald-600 text-white"
+                        : "border border-emerald-600 text-emerald-700 dark:text-emerald-300"
+                    }`}
+                  >
+                    {knownMap[cardIndex] ? "Known ✓" : "Mark as Known"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {loading ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
+                Loading notes...
+              </div>
+            ) : paginatedNotes.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
+                No matching notes found.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {paginatedNotes.map((note) => (
+                  <article
+                    key={note.id}
+                    className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900"
+                  >
+                    <div>
+                      <div className="mb-1.5 flex items-start justify-between gap-2">
+                        <h3 className="text-base font-semibold leading-snug">{note.title}</h3>
+                        <span className="shrink-0 rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-medium text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200">
+                          {note.subject || "General"}
+                        </span>
+                      </div>
+                      <p className="text-sm whitespace-pre-wrap text-slate-600 dark:text-slate-300 line-clamp-4">
+                        {note.content}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+                      <button
+                        type="button"
+                        disabled={loadingFlashcards}
+                        onClick={() => handleGenerateFlashcards(note)}
+                        className="rounded-lg border border-indigo-300 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50 dark:border-indigo-800 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
+                      >
+                        {loadingFlashcards ? "Loading..." : "Flashcards"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleEditNote(note)}
+                        className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingId === note.id}
+                        onClick={() => handleDeleteNote(note.id)}
+                        className="rounded-lg border border-red-300 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/50"
+                      >
+                        {deletingId === note.id ? "Deleting..." : "Delete"}
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+
+            {filteredNotes.length > NOTES_PER_PAGE && (
+              <div className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-sm dark:border-slate-800 dark:bg-slate-900">
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  Page {safePage} of {totalPages} ({filteredNotes.length} notes)
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium disabled:opacity-40 dark:border-slate-700"
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium disabled:opacity-40 dark:border-slate-700"
+                  >
+                    Next
+                  </button>
                 </div>
               </div>
             )}

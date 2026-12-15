@@ -249,7 +249,7 @@ export default function ChatPage() {
   const [subject, setSubject] = useState("AI & Data Science");
   const [sending, setSending] = useState(false);
   const [availableNotes, setAvailableNotes] = useState([]);
-  const [selectedNoteIds, setSelectedNoteIds] = useState([]);  const [selectedNoteIds, setSelectedNoteIds] = useState([]);
+  const [selectedNoteIds, setSelectedNoteIds] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
   const [authError, setAuthError] = useState(false);
@@ -334,7 +334,13 @@ export default function ChatPage() {
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (!active || !d) return;
-        const raw = Array.isArray(d) ? d : Array.isArray(d?.notes) ? d.notes : Array.isArray(d?.data?.notes) ? d.data.notes : [];
+        const raw = Array.isArray(d)
+          ? d
+          : Array.isArray(d?.notes)
+          ? d.notes
+          : Array.isArray(d?.data?.notes)
+          ? d.data.notes
+          : [];
         setAvailableNotes(
           raw.map((n, idx) => ({
             id: String(n.id ?? n._id ?? idx),
@@ -345,7 +351,9 @@ export default function ChatPage() {
         );
       })
       .catch(() => {});
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, []);
 
   const toggleNoteSelection = useCallback((noteId) => {
@@ -394,7 +402,9 @@ export default function ChatPage() {
           credentials: "include",
           body: JSON.stringify({
             message: chosenNotes.length
-              ? `${trimmed}\n\n[Use these selected notes: ${chosenNotes.map((n) => `"${n.title}": ${n.content.slice(0, 600)}`).join(" | ")}]`
+              ? `${trimmed}\n\n[Use these selected notes: ${chosenNotes
+                  .map((n) => `"${n.title}": ${n.content.slice(0, 600)}`)
+                  .join(" | ")}]`
               : trimmed,
             prompt: trimmed,
             question: trimmed,
@@ -490,7 +500,7 @@ export default function ChatPage() {
         inputRef.current?.focus();
       }
     },
-    [activeChatUrl, input, sending, subject]
+    [activeChatUrl, availableNotes, input, selectedNoteIds, sending, subject]
   );
 
   const handleSubmit = useCallback(
@@ -611,21 +621,24 @@ export default function ChatPage() {
                     ) : (
                       <>
                         <div>{msg.content}</div>
-                        {!isUser && !msg.isError && Array.isArray(msg.referencedNotes) && msg.referencedNotes.length > 0 && (
-                          <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-slate-200/70 pt-2 dark:border-slate-700/70">
-                            <span className="text-[11px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-300">
-                              Referenced Notes:
-                            </span>
-                            {msg.referencedNotes.map((rn) => (
-                              <span
-                                key={rn.id}
-                                className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-medium text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200"
-                              >
-                                {rn.title}
+                        {!isUser &&
+                          !msg.isError &&
+                          Array.isArray(msg.referencedNotes) &&
+                          msg.referencedNotes.length > 0 && (
+                            <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-slate-200/70 pt-2 dark:border-slate-700/70">
+                              <span className="text-[11px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-300">
+                                Referenced Notes:
                               </span>
-                            ))}
-                          </div>
-                        )}
+                              {msg.referencedNotes.map((rn) => (
+                                <span
+                                  key={rn.id}
+                                  className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-medium text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200"
+                                >
+                                  {rn.title}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                       </>
                     )}
                   </div>
@@ -672,7 +685,8 @@ export default function ChatPage() {
                         : "border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                     }`}
                   >
-                    {isSel ? "? " : "+ "}{n.title}
+                    {isSel ? "✓ " : "+ "}
+                    {n.title}
                   </button>
                 );
               })}
