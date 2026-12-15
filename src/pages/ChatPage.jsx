@@ -249,9 +249,7 @@ export default function ChatPage() {
   const [subject, setSubject] = useState("AI & Data Science");
   const [sending, setSending] = useState(false);
   const [availableNotes, setAvailableNotes] = useState([]);
-  const [selectedNoteIds, setSelectedNoteIds] = useState([]);
-  const [availableNotes, setAvailableNotes] = useState([]);
-  const [selectedNoteIds, setSelectedNoteIds] = useState([]);
+  const [selectedNoteIds, setSelectedNoteIds] = useState([]);  const [selectedNoteIds, setSelectedNoteIds] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
   const [authError, setAuthError] = useState(false);
