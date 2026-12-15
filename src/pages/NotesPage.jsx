@@ -474,7 +474,6 @@ export default function NotesPage() {
     } finally {
       setSummarizing(false);
     }
-  };
 
     const start = (safePage - 1) * NOTES_PER_PAGE;
     return filteredNotes.slice(start, start + NOTES_PER_PAGE);
