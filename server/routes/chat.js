@@ -1,8 +1,23 @@
+﻿import { listConversations } from "../data/store.js";
 import { Router } from "express";
 import { requireAuth } from "../middleware/auth.js";
 
 const router = Router();
 
+router.get("/chat", requireAuth, async (req, res) => {
+  try {
+    const result = await listConversations(req.user.id, { page: 1, limit: 100 });
+    const conversations = Array.isArray(result?.conversations) ? result.conversations : [];
+    const messages = conversations.flatMap((conv) =>
+      Array.isArray(conv.messages)
+        ? conv.messages.map((m) => ({ ...m, conversationId: conv.id || conv._id }))
+        : []
+    );
+    res.json({ messages, history: messages, chats: conversations });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to load chat metrics" });
+  }
+});
 router.post("/", requireAuth, async (req, res) => {
   try {
     const message = String(req.body?.message || "").trim();
