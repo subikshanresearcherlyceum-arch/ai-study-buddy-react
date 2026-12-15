@@ -155,6 +155,15 @@ function extractSingleNote(payload) {
 
 export default function NotesPage() {
   const [notes, setNotes] = useState([]);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [summaryCategory, setSummaryCategory] = useState("General");
+  const [categorySummary, setCategorySummary] = useState("");
+  const [summarizing, setSummarizing] = useState(false);
+  const [flashcardDeck, setFlashcardDeck] = useState(null);
+  const [cardIndex, setCardIndex] = useState(0);
+  const [flipped, setFlipped] = useState(false);
+  const [knownMap, setKnownMap] = useState({});
+  const [loadingFlashcards, setLoadingFlashcards] = useState(false);
   const [title, setTitle] = useState("");
   const [subject, setSubject] = useState("DBMS");
   const [content, setContent] = useState("");
@@ -390,6 +399,86 @@ export default function NotesPage() {
         n.content.toLowerCase().includes(q)
     );
   }, [notes, searchQuery]);
+
+  const NOTES_PER_PAGE = 3;
+  const totalPages = Math.max(1, Math.ceil(filteredNotes.length / NOTES_PER_PAGE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedNotes = useMemo(() => {
+    const start = (safePage - 1) * NOTES_PER_PAGE;
+    return filteredNotes.slice(start, start + NOTES_PER_PAGE);
+  }, [filteredNotes, safePage]);
+
+  const handleGenerateFlashcards = async (note) => {
+    setErrorMsg("");
+    setLoadingFlashcards(true);
+    try {
+      const headers = { "Content-Type": "application/json" };
+      const token = localStorage.getItem("token") || localStorage.getItem("authToken") || "";
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`${API_BASE_URL}/api/notes/ai/flashcards`, {
+        method: "POST",
+        headers,
+        credentials: "include",
+        body: JSON.stringify({
+          title: note.title,
+          content: note.content,
+          category: note.subject || "General"
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || data?.message || "Failed to generate flashcards");
+      const cards = Array.isArray(data?.flashcards)
+        ? data.flashcards
+        : Array.isArray(data?.cards)
+        ? data.cards
+        : [
+            { q: `What is the main idea of "${note.title}"?`, a: note.content.slice(0, 220) },
+            { q: `Key revision takeaway from ${note.subject || "this note"}?`, a: note.content }
+          ];
+      setFlashcardDeck({ title: note.title, cards });
+      setCardIndex(0);
+      setFlipped(false);
+      setKnownMap({});
+    } catch (err) {
+      setErrorMsg(err?.message || "Unable to generate flashcards.");
+    } finally {
+      setLoadingFlashcards(false);
+    }
+  };
+
+  const handleSummarizeCategory = async () => {
+    setErrorMsg("");
+    setSummarizing(true);
+    try {
+      const targetCat = summaryCategory.trim() || "General";
+      const headers = { "Content-Type": "application/json" };
+      const token = localStorage.getItem("token") || localStorage.getItem("authToken") || "";
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`${API_BASE_URL}/api/notes/ai/summarize-category`, {
+        method: "POST",
+        headers,
+        credentials: "include",
+        body: JSON.stringify({ category: targetCat })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const matchingText = notes
+          .filter((n) => (n.subject || "General").toLowerCase().includes(targetCat.toLowerCase()))
+          .map((n) => `? ${n.title}: ${n.content}`)
+          .join("\n");
+        if (matchingText) {
+          setCategorySummary(`Summary for ${targetCat}:\n${matchingText}`);
+          return;
+        }
+        throw new Error(data?.error || data?.message || "Failed to summarize category");
+      }
+      setCategorySummary(data?.summary || data?.result || JSON.stringify(data));
+    } catch (err) {
+      setErrorMsg(err?.message || "Unable to summarize category.");
+    } finally {
+      setSummarizing(false);
+    }
+  };
 
   return (
     <div className="min-h-[calc(100vh-4rem)] bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors">
