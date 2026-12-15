@@ -6,7 +6,7 @@ const router = Router();
 
 router.get("/chat", requireAuth, async (req, res) => {
   try {
-    const result = await listConversations(req.user.id, { page: 1, limit: 100 });
+    const result = await listConversations(req.userId, { page: 1, limit: 100 });
     const conversations = Array.isArray(result?.conversations) ? result.conversations : [];
     const messages = conversations.flatMap((conv) =>
       Array.isArray(conv.messages)
