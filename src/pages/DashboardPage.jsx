@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import { generateNoteSummary } from "../utils/aiStudyEngine";
 
 const API_BASE_URL = (
   import.meta.env.VITE_API_URL || "https://ai-study-buddy-react-weqs.onrender.com"
@@ -38,9 +40,7 @@ function getAuthToken() {
 function buildHeaders() {
   const headers = { "Content-Type": "application/json" };
   const token = getAuthToken();
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
+  if (token) headers.Authorization = `Bearer ${token}`;
   return headers;
 }
 
@@ -56,11 +56,39 @@ function toArray(payload, keys = []) {
   return [];
 }
 
+const DEMO_SAMPLE_NOTES = [
+  {
+    title: "Database Normalization (1NF to BCNF)",
+    subject: "DBMS",
+    content:
+      "1NF removes repeating groups and ensures atomic column values. 2NF removes partial dependencies on composite primary keys. 3NF removes transitive dependencies between non-key attributes. BCNF requires every determinant to be a candidate key."
+  },
+  {
+    title: "React Hooks & Rendering Lifecycle",
+    subject: "Web Development",
+    content:
+      "useState triggers re-renders when state values change via Object.is comparison. useMemo caches expensive derived calculations across renders, while useCallback preserves function references passed to memoized child components."
+  },
+  {
+    title: "Gradient Descent & Overfitting",
+    subject: "AI & Data Science",
+    content:
+      "Gradient descent iteratively updates model weights in the negative gradient direction scaled by the learning rate. Overfitting occurs when training error is low but validation error rises; regularization, dropout, and early stopping mitigate it."
+  }
+];
+
 export default function DashboardPage() {
   const [notes, setNotes] = useState([]);
   const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState("");
+  const [knowledgeSummary, setKnowledgeSummary] = useState("");
+  const [seedingDemo, setSeedingDemo] = useState(false);
+
+  // In-app feedback widget
+  const [feedbackType, setFeedbackType] = useState("Suggestion");
+  const [feedbackText, setFeedbackText] = useState("");
+  const [feedbackSent, setFeedbackSent] = useState("");
 
   const loadDashboardData = useCallback(async () => {
     setLoading(true);
@@ -73,7 +101,7 @@ export default function DashboardPage() {
           headers: buildHeaders(),
           credentials: "include"
         }),
-        fetch(`${API_BASE_URL}/api/chat`, {
+        fetch(`${API_BASE_URL}/api/notes/conversations`, {
           method: "GET",
           headers: buildHeaders(),
           credentials: "include"
@@ -81,28 +109,16 @@ export default function DashboardPage() {
       ]);
 
       if (notesRes.status === "fulfilled" && notesRes.value.ok) {
-        const notesJson = await notesRes.value.json().catch(() => []);
-        setNotes(toArray(notesJson, ["notes", "items"]));
-      } else {
-        setNotes([]);
+        const data = await notesRes.value.json().catch(() => ({}));
+        setNotes(toArray(data, ["notes"]));
       }
 
       if (chatRes.status === "fulfilled" && chatRes.value.ok) {
-        const chatJson = await chatRes.value.json().catch(() => []);
-        setMessages(toArray(chatJson, ["messages", "history", "chats"]));
-      } else {
-        setMessages([]);
-      }
-
-      const notesNotOk = notesRes.status === "fulfilled" && !notesRes.value.ok;
-      const chatNotOk = chatRes.status === "fulfilled" && !chatRes.value.ok;
-      if (notesNotOk || chatNotOk) {
-        setNotice("Some backend metrics could not be loaded yet; showing available summary.");
+        const data = await chatRes.value.json().catch(() => ({}));
+        setMessages(toArray(data, ["conversations", "messages"]));
       }
     } catch {
-      setNotes([]);
-      setMessages([]);
-      setNotice("Showing default dashboard summary.");
+      setNotice("Some metrics are running in offline fallback mode.");
     } finally {
       setLoading(false);
     }
@@ -112,126 +128,238 @@ export default function DashboardPage() {
     loadDashboardData();
   }, [loadDashboardData]);
 
-  const safeNotes = Array.isArray(notes) ? notes : [];
-  const safeMessages = Array.isArray(messages) ? messages : [];
+  const subjectsCount = useMemo(() => {
+    const set = new Set(notes.map((n) => n.subject || n.category || "General"));
+    return set.size;
+  }, [notes]);
 
-  const stats = useMemo(() => {
-    const notesCount = safeNotes.length;
-    const messagesCount = safeMessages.length;
-    const subjects = new Set(
-      safeNotes
-        .map((n) => (typeof n?.subject === "string" && n.subject.trim() ? n.subject.trim() : "General"))
-        .filter(Boolean)
-    );
-    return {
-      notesCount,
-      messagesCount,
-      subjectsCount: subjects.size
-    };
-  }, [safeNotes, safeMessages]);
+  const handleBuildKnowledgeSummary = useCallback(() => {
+    if (notes.length === 0) {
+      setKnowledgeSummary("Add at least one note on the Notes page to generate your Personal Knowledge Summary.");
+      return;
+    }
+    const grouped = {};
+    for (const n of notes) {
+      const cat = n.subject || n.category || "General";
+      if (!grouped[cat]) grouped[cat] = [];
+      grouped[cat].push(n);
+    }
+    const sections = Object.entries(grouped).map(([cat, list]) => {
+      const bullets = list.slice(0, 4).map((item) => generateNoteSummary(item)).join("\n");
+      return `=== ${cat} (${list.length} note${list.length > 1 ? "s" : ""}) ===\n${bullets}`;
+    });
+    setKnowledgeSummary(sections.join("\n\n"));
+  }, [notes]);
 
-  const recentNotes = useMemo(() => safeNotes.slice(0, 4), [safeNotes]);
+  const handleSeedDemoNotes = useCallback(async () => {
+    setSeedingDemo(true);
+    setNotice("");
+    try {
+      for (const sample of DEMO_SAMPLE_NOTES) {
+        await fetch(`${API_BASE_URL}/api/notes`, {
+          method: "POST",
+          headers: buildHeaders(),
+          credentials: "include",
+          body: JSON.stringify({ ...sample, category: sample.subject })
+        }).catch(() => {});
+      }
+      await loadDashboardData();
+      setNotice("Sample study notes added for demo presentation!");
+    } finally {
+      setSeedingDemo(false);
+    }
+  }, [loadDashboardData]);
+
+  const handleSendAppFeedback = useCallback(
+    async (e) => {
+      e.preventDefault();
+      const text = feedbackText.trim();
+      if (!text) return;
+
+      await fetch(`${API_BASE_URL}/api/ai/feedback`, {
+        method: "POST",
+        headers: buildHeaders(),
+        credentials: "include",
+        body: JSON.stringify({ category: feedbackType, message: text })
+      }).catch(() => {});
+
+      const existing = JSON.parse(
+        window.localStorage.getItem("ai-study-buddy-app-feedback") || "[]"
+      );
+      existing.unshift({
+        type: feedbackType,
+        message: text,
+        at: new Date().toISOString()
+      });
+      window.localStorage.setItem(
+        "ai-study-buddy-app-feedback",
+        JSON.stringify(existing.slice(0, 20))
+      );
+
+      setFeedbackText("");
+      setFeedbackSent("Feedback submitted! Thank you for helping improve AI Study Buddy.");
+    },
+    [feedbackText, feedbackType]
+  );
+
+  const onboardingSteps = [
+    {
+      label: "Create your first study note",
+      done: notes.length > 0,
+      to: "/notes"
+    },
+    {
+      label: "Ask AI using pinned notes in Study Chat",
+      done: messages.length > 0,
+      to: "/chat"
+    },
+    {
+      label: "Generate Flashcards, Study Plan, or Question Bank",
+      done: notes.length >= 2,
+      to: "/notes"
+    }
+  ];
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors">
-      <div className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight">Study Dashboard</h1>
-            <p className="text-sm text-slate-500 dark:text-slate-400">
-              Overview of your AI &amp; Data Science notes, AI chat activity, and quick actions.
-            </p>
-          </div>
+    <div className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div>
+          <h1 className="text-xl font-bold">Student Study Dashboard</h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Track your notes, generate a Personal Knowledge Summary, and launch revision tools.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={seedingDemo}
+            onClick={handleSeedDemoNotes}
+            className="rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-semibold hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800"
+          >
+            {seedingDemo ? "Seeding..." : "Load Demo Sample Notes"}
+          </button>
+          <button
+            type="button"
+            onClick={handleBuildKnowledgeSummary}
+            className="rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+          >
+            Personal Knowledge Summary
+          </button>
+        </div>
+      </div>
 
-          <div className="flex items-center gap-2">
-            <a
-              href="/chat"
-              className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
-            >
-              Ask AI
-            </a>
-            <a
-              href="/notes"
-              className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-100 dark:hover:bg-slate-800"
-            >
-              Manage Notes
-            </a>
+      {notice && (
+        <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200">
+          {notice}
+        </div>
+      )}
+
+      {/* KPI Summary Cards */}
+      {loading ? (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="h-24 animate-pulse rounded-2xl bg-white dark:bg-slate-900" />
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div className="text-xs text-slate-500">Total Saved Notes</div>
+            <div className="mt-1 text-2xl font-bold">{notes.length}</div>
+          </div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div className="text-xs text-slate-500">Active Subjects</div>
+            <div className="mt-1 text-2xl font-bold">{subjectsCount}</div>
+          </div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div className="text-xs text-slate-500">Study Sessions</div>
+            <div className="mt-1 text-2xl font-bold">{messages.length}</div>
+          </div>
+        </div>
+      )}
+
+      {/* Personal Knowledge Summary Output */}
+      {knowledgeSummary && (
+        <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 text-xs dark:border-indigo-900 dark:bg-indigo-950/40">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="font-bold text-indigo-900 dark:text-indigo-200">
+              Personal Knowledge Summary
+            </span>
             <button
               type="button"
-              onClick={loadDashboardData}
-              className="rounded-xl border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              onClick={() => setKnowledgeSummary("")}
+              className="text-indigo-700 underline dark:text-indigo-300"
             >
-              Refresh
+              Close
             </button>
           </div>
+          <div className="whitespace-pre-wrap leading-relaxed">{knowledgeSummary}</div>
         </div>
+      )}
 
-        {notice && (
-          <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
-            {notice}
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Saved Notes
-            </div>
-            <div className="mt-2 text-3xl font-extrabold text-indigo-600 dark:text-indigo-400">
-              {loading ? "..." : stats.notesCount}
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Chat Messages
-            </div>
-            <div className="mt-2 text-3xl font-extrabold text-emerald-600 dark:text-emerald-400">
-              {loading ? "..." : stats.messagesCount}
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Subjects Covered
-            </div>
-            <div className="mt-2 text-3xl font-extrabold text-amber-600 dark:text-amber-400">
-              {loading ? "..." : stats.subjectsCount}
-            </div>
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <h2 className="text-base font-bold">Recent Study Notes</h2>
-          {loading ? (
-            <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">Loading dashboard...</p>
-          ) : recentNotes.length === 0 ? (
-            <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">
-              No notes available yet. Head over to{" "}
-              <a href="/notes" className="font-semibold text-indigo-600 underline dark:text-indigo-400">
-                Notes
-              </a>{" "}
-              to create one.
-            </p>
-          ) : (
-            <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
-              {recentNotes.map((note, idx) => (
-                <div
-                  key={note?._id || note?.id || `dash-note-${idx}`}
-                  className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-800/60"
+      {/* Onboarding Checklist + What's New */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="mb-3 text-sm font-bold">Getting Started Checklist</h2>
+          <div className="space-y-2.5">
+            {onboardingSteps.map((step, idx) => (
+              <Link
+                key={idx}
+                to={step.to}
+                className="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2.5 text-xs hover:border-indigo-400 dark:border-slate-800"
+              >
+                <span className={step.done ? "line-through text-slate-400" : "font-medium"}>
+                  {step.label}
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                    step.done
+                      ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                      : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                  }`}
                 >
-                  <div className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
-                    {note?.subject || "General"}
-                  </div>
-                  <div className="mt-1 font-bold">{note?.title || "Untitled Note"}</div>
-                  <p className="mt-1 line-clamp-2 text-xs text-slate-600 dark:text-slate-300">
-                    {note?.content || ""}
-                  </p>
-                </div>
-              ))}
-            </div>
-          )}
+                  {step.done ? "Done ✓" : "Start →"}
+                </span>
+              </Link>
+            ))}
+          </div>
         </div>
+
+        {/* In-App Feedback Widget */}
+        <form
+          onSubmit={handleSendAppFeedback}
+          className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold">Send Product Feedback</h2>
+            <select
+              value={feedbackType}
+              onChange={(e) => setFeedbackType(e.target.value)}
+              aria-label="Feedback category"
+              className="rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-800"
+            >
+              <option value="Suggestion">Suggestion</option>
+              <option value="Bug Report">Bug Report</option>
+              <option value="AI Quality">AI Quality</option>
+            </select>
+          </div>
+          <textarea
+            rows={3}
+            value={feedbackText}
+            onChange={(e) => setFeedbackText(e.target.value)}
+            placeholder="Report a bug or suggest a study feature..."
+            className="resize-none rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+          />
+          {feedbackSent && (
+            <p className="text-[11px] text-emerald-700 dark:text-emerald-300">{feedbackSent}</p>
+          )}
+          <button
+            type="submit"
+            className="self-end rounded-xl bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-700"
+          >
+            Submit Feedback
+          </button>
+        </form>
       </div>
     </div>
   );

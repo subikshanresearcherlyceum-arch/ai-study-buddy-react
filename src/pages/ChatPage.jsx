@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { generateStudyResponse } from "../utils/aiStudyEngine";
 
 const RAW_API_BASE = (
   import.meta.env.VITE_API_URL || "https://ai-study-buddy-react-weqs.onrender.com"
@@ -42,16 +43,6 @@ const PRIORITY_TOKEN_KEYS = [
   "idToken"
 ];
 
-const OBJECT_CONTAINER_KEYS = [
-  "ai-study-buddy-user-v1",
-  "user",
-  "auth",
-  "session",
-  "currentUser",
-  "authData",
-  "profile"
-];
-
 function stripOuterQuotesAndBearer(str) {
   let out = String(str || "").trim();
   if (
@@ -63,663 +54,512 @@ function stripOuterQuotesAndBearer(str) {
   return out.replace(/^Bearer\s+/i, "").trim();
 }
 
-function looksLikeToken(value) {
-  if (typeof value !== "string") return false;
-  const cleaned = stripOuterQuotesAndBearer(value);
-  if (
-    !cleaned ||
-    ["null", "undefined", "true", "false", "[object Object]"].includes(cleaned)
-  ) {
-    return false;
-  }
-  if (cleaned.includes(" ") || cleaned.length < 16) {
-    return false;
-  }
-  return true;
-}
-
-function extractTokenFromValue(raw) {
-  if (!raw || typeof raw !== "string") return "";
-  const cleanedRaw = stripOuterQuotesAndBearer(raw);
-  if (!cleanedRaw) return "";
-
-  if (cleanedRaw.startsWith("{") || cleanedRaw.startsWith("[")) {
-    try {
-      const parsed = JSON.parse(cleanedRaw);
-      if (parsed && typeof parsed === "object") {
-        const candidates = [
-          parsed.token,
-          parsed.authToken,
-          parsed.accessToken,
-          parsed.jwt,
-          parsed.data?.token,
-          parsed.data?.accessToken,
-          parsed.user?.token
-        ];
-        for (const candidate of candidates) {
-          if (looksLikeToken(candidate)) {
-            return stripOuterQuotesAndBearer(candidate);
-          }
-        }
-      }
-      return "";
-    } catch {
-      return "";
-    }
-  }
-
-  return looksLikeToken(cleanedRaw) ? cleanedRaw : "";
-}
-
 function getAuthToken() {
-  const candidates = [];
-
   for (const store of [window.localStorage, window.sessionStorage]) {
     if (!store) continue;
-
     for (const key of PRIORITY_TOKEN_KEYS) {
-      const val = extractTokenFromValue(store.getItem(key));
-      if (val) candidates.push(val);
-    }
-
-    for (const key of OBJECT_CONTAINER_KEYS) {
-      const val = extractTokenFromValue(store.getItem(key));
-      if (val) candidates.push(val);
-    }
-
-    for (let i = 0; i < store.length; i += 1) {
-      const key = store.key(i);
-      if (!key) continue;
-      if (/token|auth|jwt|buddy/i.test(key)) {
-        const val = extractTokenFromValue(store.getItem(key));
-        if (val) candidates.push(val);
-      }
+      const val = stripOuterQuotesAndBearer(store.getItem(key));
+      if (val && val.length >= 16 && !val.includes(" ")) return val;
     }
   }
-
-  const jwtCandidate = candidates.find((t) => t.split(".").length === 3);
-  return jwtCandidate || candidates[0] || "";
-}
-
-function buildHeaders() {
-  const headers = {
-    "Content-Type": "application/json"
-  };
-  const token = getAuthToken();
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  return headers;
-}
-
-function extractAiReply(payload) {
-  if (typeof payload === "string") {
-    return payload.trim();
-  }
-  if (!payload || typeof payload !== "object") {
-    return "";
-  }
-
-  const directCandidates = [
-    payload.reply,
-    payload.response,
-    payload.message,
-    payload.answer,
-    payload.text,
-    payload.content,
-    payload.result,
-    payload.output,
-    payload.aiResponse,
-    payload.data?.reply,
-    payload.data?.response,
-    payload.data?.message,
-    payload.data?.answer,
-    payload.data?.text,
-    payload.data?.content
-  ];
-
-  for (const item of directCandidates) {
-    if (typeof item === "string" && item.trim()) {
-      return item.trim();
-    }
-    if (item && typeof item === "object") {
-      const nested =
-        item.content ?? item.text ?? item.message ?? item.reply ?? item.answer;
-      if (typeof nested === "string" && nested.trim()) {
-        return nested.trim();
-      }
-    }
-  }
-
-  const listCandidates = [
-    payload.messages,
-    payload.data?.messages,
-    payload.conversation?.messages
-  ];
-  for (const list of listCandidates) {
-    if (Array.isArray(list) && list.length > 0) {
-      const lastAssistant = [...list]
-        .reverse()
-        .find((m) => m?.role === "assistant" || m?.role === "ai" || m?.sender === "ai");
-      const target = lastAssistant || list[list.length - 1];
-      const text = target?.content ?? target?.text ?? target?.message;
-      if (typeof text === "string" && text.trim()) {
-        return text.trim();
-      }
-    }
-  }
-
   return "";
 }
 
-async function fetchWithRouteFallback(urls, optionsFactory) {
-  let lastResponse = null;
-  let lastError = null;
-
-  for (const url of urls) {
-    try {
-      const res = await fetch(url, optionsFactory(url));
-      lastResponse = res;
-      if (res.status !== 404) {
-        return { res, url };
-      }
-    } catch (err) {
-      lastError = err;
-    }
-  }
-
-  if (lastResponse) return { res: lastResponse, url: urls[urls.length - 1] };
-  throw lastError || new Error("Network request failed");
+function buildHeaders() {
+  const headers = { "Content-Type": "application/json" };
+  const token = getAuthToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
 }
 
-function createMessage(role, content, extra = {}) {
-  return {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-    role,
-    content,
-    timestamp: new Date().toISOString(),
-    ...extra
-  };
+function scoreNoteRelevance(note, query, pinnedSet) {
+  const noteId = String(note._id || note.id || "");
+  let score = pinnedSet.has(noteId) ? 50 : 0;
+
+  const tokens = String(query || "")
+    .toLowerCase()
+    .match(/[a-z0-9]{3,}/g) || [];
+  const titleLower = String(note.title || "").toLowerCase();
+  const catLower = String(note.subject || note.category || "").toLowerCase();
+  const bodyLower = String(note.content || "").toLowerCase();
+
+  for (const tok of tokens) {
+    if (titleLower.includes(tok)) score += 6;
+    if (catLower.includes(tok)) score += 4;
+    if (bodyLower.includes(tok)) score += 2;
+  }
+
+  const updated = new Date(note.updatedAt || note.createdAt || 0).getTime();
+  if (updated > 0) {
+    const ageDays = Math.max(0, (Date.now() - updated) / (1000 * 60 * 60 * 24));
+    score += Math.max(0, 5 - Math.floor(ageDays / 7));
+  }
+
+  return score;
 }
 
 export default function ChatPage() {
+  const [notes, setNotes] = useState([]);
+  const [pinnedNoteIds, setPinnedNoteIds] = useState([]);
   const [messages, setMessages] = useState([]);
-  const [activeChatUrl, setActiveChatUrl] = useState(POST_CHAT_ENDPOINTS[0]);
-  const [input, setInput] = useState("");
-  const [subject, setSubject] = useState("AI & Data Science");
+  const [prompt, setPrompt] = useState("");
   const [sending, setSending] = useState(false);
-  const [availableNotes, setAvailableNotes] = useState([]);
-  const [selectedNoteIds, setSelectedNoteIds] = useState([]);
-  const [loadingHistory, setLoadingHistory] = useState(true);
+  const [loadingNotes, setLoadingNotes] = useState(true);
+  const [wakingServer, setWakingServer] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
-  const [authError, setAuthError] = useState(false);
+  const [feedbackNotice, setFeedbackNotice] = useState("");
+
+  // "Correct this answer" state per message index
+  const [correctingIndex, setCorrectingIndex] = useState(null);
+  const [correctionText, setCorrectionText] = useState("");
+  const [submittingCorrection, setSubmittingCorrection] = useState(false);
+
   const bottomRef = useRef(null);
-  const inputRef = useRef(null);
 
-  const canSend = useMemo(
-    () => Boolean(input.trim()) && !sending,
-    [input, sending]
-  );
-
-  const fetchHistory = useCallback(async () => {
-    setLoadingHistory(true);
-    setErrorMsg("");
-    setAuthError(false);
+  const loadNotesAndHistory = useCallback(async () => {
+    setLoadingNotes(true);
     try {
-      const { res } = await fetchWithRouteFallback(HISTORY_ENDPOINTS, () => ({
+      const notesRes = await fetch(`${API_ORIGIN}/api/notes`, {
         method: "GET",
         headers: buildHeaders(),
         credentials: "include"
-      }));
-
-      if (!res.ok) {
-        if (res.status === 404) {
-          setMessages([]);
-          return;
-        }
-        const errBody = await res.json().catch(() => ({}));
-        const msg =
-          errBody?.error ||
-          errBody?.message ||
-          (res.status === 401
-            ? "Invalid or expired token. Please log out and sign in again."
-            : `Failed to load chat history (${res.status})`);
-        if (res.status === 401) {
-          setAuthError(true);
-          setErrorMsg(msg);
-          setMessages([]);
-          return;
-        }
-        throw new Error(msg);
+      });
+      if (notesRes.ok) {
+        const data = await notesRes.json().catch(() => ({}));
+        const list = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.notes)
+          ? data.notes
+          : Array.isArray(data?.data)
+          ? data.data
+          : [];
+        setNotes(
+          list.map((item, idx) => ({
+            id: String(item?._id ?? item?.id ?? `note-${idx}`),
+            title: String(item?.title || "Untitled Note"),
+            subject: String(item?.subject || item?.category || "General"),
+            content: String(item?.content || ""),
+            updatedAt: item?.updatedAt || item?.createdAt || new Date().toISOString()
+          }))
+        );
       }
 
-      const data = await res.json().catch(() => ({}));
-      const rawList = Array.isArray(data)
-        ? data
-        : Array.isArray(data?.messages)
-        ? data.messages
-        : Array.isArray(data?.history)
-        ? data.history
-        : Array.isArray(data?.conversations)
-        ? data.conversations
-        : [];
-
-      const normalized = rawList.map((item, idx) => ({
-        id: item._id || item.id || `hist-${idx}`,
-        role: item.role === "assistant" || item.role === "ai" ? "assistant" : "user",
-        content: item.content ?? item.text ?? item.message ?? item.title ?? "",
-        subject: item.subject || "AI & Data Science",
-        timestamp: item.createdAt || item.timestamp || new Date().toISOString()
-      }));
-
-      setMessages(normalized);
-    } catch (err) {
-      setErrorMsg(err?.message || "Unable to load chat history right now.");
+      for (const ep of HISTORY_ENDPOINTS) {
+        const histRes = await fetch(ep, {
+          method: "GET",
+          headers: buildHeaders(),
+          credentials: "include"
+        }).catch(() => null);
+        if (histRes && histRes.ok) {
+          const histData = await histRes.json().catch(() => ({}));
+          const rawMsgs = Array.isArray(histData?.messages)
+            ? histData.messages
+            : Array.isArray(histData?.conversations?.[0]?.messages)
+            ? histData.conversations[0].messages
+            : [];
+          if (rawMsgs.length > 0) {
+            setMessages(
+              rawMsgs.slice(-12).map((m, i) => ({
+                id: String(m._id || m.id || `hist-${i}`),
+                role: m.role === "user" ? "user" : "assistant",
+                text: String(m.content || m.text || m.reply || ""),
+                citations: Array.isArray(m.citations) ? m.citations : []
+              }))
+            );
+          }
+          break;
+        }
+      }
     } finally {
-      setLoadingHistory(false);
+      setLoadingNotes(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchHistory();
-  }, [fetchHistory]);
+    loadNotesAndHistory();
+  }, [loadNotesAndHistory]);
 
   useEffect(() => {
-    let active = true;
-    const baseUrl = (import.meta.env.VITE_API_BASE_URL || API_ORIGIN || "").replace(/\/+$/, "");
-    fetch(`${baseUrl}/api/notes`, {
-      headers: buildHeaders(),
-      credentials: "include"
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (!active || !d) return;
-        const raw = Array.isArray(d)
-          ? d
-          : Array.isArray(d?.notes)
-          ? d.notes
-          : Array.isArray(d?.data?.notes)
-          ? d.data.notes
-          : [];
-        setAvailableNotes(
-          raw.map((n, idx) => ({
-            id: String(n.id ?? n._id ?? idx),
-            title: String(n.title || "Untitled Note"),
-            subject: String(n.subject || n.category || "General"),
-            content: String(n.content || "")
-          }))
-        );
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
 
-  const toggleNoteSelection = useCallback((noteId) => {
-    setSelectedNoteIds((prev) => {
+  const togglePinNote = useCallback((noteId) => {
+    setPinnedNoteIds((prev) => {
       if (prev.includes(noteId)) return prev.filter((id) => id !== noteId);
-      if (prev.length >= 3) return prev;
+      if (prev.length >= 5) return prev;
       return [...prev, noteId];
     });
   }, []);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, sending]);
+  const pinnedNotes = useMemo(
+    () => notes.filter((n) => pinnedNoteIds.includes(n.id)),
+    [notes, pinnedNoteIds]
+  );
 
-  const sendPrompt = useCallback(
-    async (promptText) => {
-      const trimmed = (typeof promptText === "string" ? promptText : input).trim();
-      if (!trimmed || sending) return;
+  const handleSend = useCallback(
+    async (overridePrompt) => {
+      const question = String(overridePrompt ?? prompt).trim();
+      if (!question || sending) return;
 
       setErrorMsg("");
-      setAuthError(false);
+      setFeedbackNotice("");
       setSending(true);
-      if (typeof promptText !== "string") {
-        setInput("");
-      }
+      if (!overridePrompt) setPrompt("");
 
-      const userMsg = createMessage("user", trimmed, { subject });
-      const chosenNotes = availableNotes.filter((n) => selectedNoteIds.includes(n.id));
-      const assistantPlaceholder = createMessage("assistant", "", {
-        subject,
-        pending: true,
-        referencedNotes: chosenNotes.map((n) => ({ id: n.id, title: n.title }))
-      });
+      const userMsg = {
+        id: `u-${Date.now()}`,
+        role: "user",
+        text: question
+      };
+      setMessages((prev) => [...prev, userMsg]);
 
-      setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
+      const pinnedSet = new Set(pinnedNoteIds);
+      const rankedNotes = [...notes]
+        .map((n) => ({ note: n, score: scoreNoteRelevance(n, question, pinnedSet) }))
+        .filter((entry) => entry.score > 0 || pinnedSet.has(entry.note.id))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 5)
+        .map((entry) => entry.note);
+
+      const contextNotes = rankedNotes.length > 0 ? rankedNotes : pinnedNotes;
+      const citations = contextNotes.map((n) => ({
+        id: n.id,
+        title: n.title,
+        subject: n.subject,
+        excerpt: String(n.content || "").replace(/\s+/g, " ").trim().slice(0, 120)
+      }));
+
+      const wakeTimer = window.setTimeout(() => setWakingServer(true), 2500);
 
       try {
-        const candidateUrls = [
-          activeChatUrl,
-          ...POST_CHAT_ENDPOINTS.filter((u) => u !== activeChatUrl)
-        ];
+        let aiReply = "";
 
-        const { res, url } = await fetchWithRouteFallback(candidateUrls, () => ({
+        for (const ep of POST_CHAT_ENDPOINTS) {
+          const res = await fetch(ep, {
+            method: "POST",
+            headers: buildHeaders(),
+            credentials: "include",
+            body: JSON.stringify({
+              message: question,
+              prompt: question,
+              selectedNoteIds: pinnedNoteIds,
+              notes: contextNotes.map((n) => ({
+                id: n.id,
+                title: n.title,
+                subject: n.subject,
+                content: n.content.slice(0, 1200)
+              }))
+            })
+          }).catch(() => null);
+
+          if (!res) continue;
+          if (res.status === 429) {
+            throw new Error("Rate limit reached. Please wait a few seconds before asking again.");
+          }
+          if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            aiReply =
+              data?.reply ||
+              data?.response ||
+              data?.answer ||
+              data?.message?.content ||
+              (typeof data?.message === "string" ? data.message : "");
+            if (aiReply) break;
+          }
+        }
+
+        if (!aiReply) {
+          const base = generateStudyResponse(
+            question,
+            contextNotes[0]?.subject || "AI & Data Science"
+          );
+          const noteAddendum =
+            contextNotes.length > 0
+              ? `\n\nGrounded in your notes (${contextNotes.map((n) => n.title).join(", ")}):\n${contextNotes
+                  .map((n) => `• ${n.title}: ${n.content.slice(0, 140)}`)
+                  .join("\n")}`
+              : "";
+          aiReply = `${base}${noteAddendum}`;
+        }
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `a-${Date.now()}`,
+            role: "assistant",
+            text: aiReply,
+            citations
+          }
+        ]);
+      } catch (err) {
+        setErrorMsg(err?.message || "Could not complete AI request.");
+      } finally {
+        window.clearTimeout(wakeTimer);
+        setWakingServer(false);
+        setSending(false);
+      }
+    },
+    [notes, pinnedNoteIds, pinnedNotes, prompt, sending]
+  );
+
+  const handleSubmitCorrection = useCallback(
+    async (msg, idx) => {
+      const note = correctionText.trim();
+      if (!note) return;
+      setSubmittingCorrection(true);
+      try {
+        await fetch(`${API_ORIGIN}/api/ai/feedback`, {
           method: "POST",
           headers: buildHeaders(),
           credentials: "include",
           body: JSON.stringify({
-            message: chosenNotes.length
-              ? `${trimmed}\n\n[Use these selected notes: ${chosenNotes
-                  .map((n) => `"${n.title}": ${n.content.slice(0, 600)}`)
-                  .join(" | ")}]`
-              : trimmed,
-            prompt: trimmed,
-            question: trimmed,
-            subject,
-            selectedNoteIds: chosenNotes.map((n) => n.id)
+            type: "answer_correction",
+            messageId: msg.id,
+            originalAnswer: msg.text.slice(0, 600),
+            correction: note
           })
-        }));
+        }).catch(() => {});
 
-        setActiveChatUrl(url);
-
-        if (!res.ok) {
-          const errBody = await res.json().catch(() => ({}));
-          if (res.status === 401) {
-            setAuthError(true);
-          }
-          throw new Error(
-            errBody?.error || errBody?.message || `Chat request failed (${res.status})`
-          );
-        }
-
-        const contentType = res.headers.get("content-type") || "";
-        if (contentType.includes("text/event-stream") && res.body) {
-          const reader = res.body.getReader();
-          const decoder = new TextDecoder();
-          let streamedText = "";
-
-          while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            const chunk = decoder.decode(value, { stream: true });
-            const lines = chunk.split("\n");
-
-            for (const line of lines) {
-              const cleanLine = line.replace(/^data:\s*/, "").trim();
-              if (!cleanLine || cleanLine === "[DONE]") continue;
-              try {
-                const parsed = JSON.parse(cleanLine);
-                const token = extractAiReply(parsed);
-                streamedText += token;
-              } catch {
-                streamedText += cleanLine;
-              }
-            }
-
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === assistantPlaceholder.id
-                  ? { ...m, content: streamedText, pending: false }
-                  : m
-              )
-            );
-          }
-        } else {
-          const rawText = await res.text().catch(() => "");
-          let parsedData = rawText;
-          try {
-            parsedData = rawText ? JSON.parse(rawText) : {};
-          } catch {
-            parsedData = rawText;
-          }
-
-          const replyText =
-            extractAiReply(parsedData) ||
-            (rawText && !rawText.trim().startsWith("{")
-              ? rawText.trim()
-              : `Response received from ${url}, but no text field found: ${rawText.slice(0, 300)}`);
-
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantPlaceholder.id
-                ? { ...m, content: String(replyText), pending: false }
-                : m
-            )
-          );
-        }
-      } catch (err) {
-        const message = err?.message || "Failed to get AI response.";
-        setErrorMsg(message);
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantPlaceholder.id
-              ? {
-                  ...m,
-                  content: `Error: ${message}`,
-                  pending: false,
-                  isError: true
-                }
-              : m
-          )
+        const existing = JSON.parse(
+          window.localStorage.getItem("ai-study-buddy-corrections") || "[]"
         );
+        existing.unshift({
+          at: new Date().toISOString(),
+          originalAnswer: msg.text.slice(0, 300),
+          correction: note
+        });
+        window.localStorage.setItem(
+          "ai-study-buddy-corrections",
+          JSON.stringify(existing.slice(0, 25))
+        );
+
+        setFeedbackNotice("Thanks! Your correction was saved to improve future study responses.");
+        setCorrectingIndex(null);
+        setCorrectionText("");
       } finally {
-        setSending(false);
-        inputRef.current?.focus();
+        setSubmittingCorrection(false);
       }
     },
-    [activeChatUrl, availableNotes, input, selectedNoteIds, sending, subject]
+    [correctionText]
   );
-
-  const handleSubmit = useCallback(
-    (e) => {
-      e.preventDefault();
-      sendPrompt(input);
-    },
-    [input, sendPrompt]
-  );
-
-  const handleClearChat = useCallback(async () => {
-    setErrorMsg("");
-    try {
-      await fetch(activeChatUrl, {
-        method: "DELETE",
-        headers: buildHeaders(),
-        credentials: "include"
-      }).catch(() => null);
-    } finally {
-      setMessages([]);
-    }
-  }, [activeChatUrl]);
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors">
-      <div className="mx-auto flex max-w-5xl flex-col gap-4 px-4 py-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <div>
-            <h1 className="text-xl font-bold tracking-tight">Ask AI Study Buddy</h1>
-            <p className="text-sm text-slate-500 dark:text-slate-400">
-              Ask concepts, generate quizzes, and revise topics with MongoDB persistence.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={subject}
-              onChange={(e) => setSubject(e.target.value)}
-              placeholder="Subject / Topic"
-              aria-label="Subject or Topic"
-              className="w-44 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-sm text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-            />
-            <button
-              type="button"
-              onClick={handleClearChat}
-              disabled={sending || messages.length === 0}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              Clear
-            </button>
-          </div>
+    <div className="mx-auto flex max-w-6xl flex-col gap-5 px-4 py-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div>
+          <h1 className="text-xl font-bold">Contextual RAG Study Chat</h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Pin 1–5 notes below to prioritize them across your entire study session, inspect cited excerpts, or correct answers.
+          </p>
         </div>
+        <span className="rounded-full bg-indigo-100 px-3 py-1 text-xs font-semibold text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200">
+          Pinned Notes: {pinnedNoteIds.length} / 5
+        </span>
+      </div>
 
-        {errorMsg && (
-          <div
-            role="alert"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300"
-          >
-            <span>{errorMsg}</span>
-            {authError && (
-              <a
-                href="/auth"
-                className="rounded-lg bg-red-600 px-3 py-1 text-xs font-semibold text-white hover:bg-red-700"
-              >
-                Go to Sign In
-              </a>
-            )}
-          </div>
-        )}
-
-        <div className="flex min-h-[420px] max-h-[62vh] flex-1 flex-col gap-3 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          {loadingHistory ? (
-            <div className="my-auto text-center text-sm text-slate-500 dark:text-slate-400">
-              Loading conversation history...
-            </div>
-          ) : messages.length === 0 ? (
-            <div className="my-auto flex flex-col items-center gap-4 py-8 text-center">
-              <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
-                Start a study session or pick a quick prompt below:
-              </p>
-              <div className="grid w-full max-w-2xl grid-cols-1 gap-2 sm:grid-cols-2">
-                {DEFAULT_PROMPTS.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    onClick={() => sendPrompt(prompt)}
-                    disabled={sending}
-                    className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-left text-xs leading-relaxed text-slate-700 transition hover:border-indigo-400 hover:bg-indigo-50/50 dark:border-slate-800 dark:bg-slate-800/70 dark:text-slate-200 dark:hover:border-indigo-500"
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : (
-            messages.map((msg) => {
-              const isUser = msg.role === "user";
-              return (
-                <div
-                  key={msg.id}
-                  className={`flex ${isUser ? "justify-end" : "justify-start"}`}
-                >
-                  <div
-                    className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap leading-relaxed ${
-                      isUser
-                        ? "bg-indigo-600 text-white"
-                        : msg.isError
-                        ? "border border-red-300 bg-red-50 text-red-800 dark:border-red-800 dark:bg-red-950/60 dark:text-red-200"
-                        : "bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100"
-                    }`}
-                  >
-                    <div className="mb-1 text-[11px] font-semibold opacity-75">
-                      {isUser ? "You" : "AI Study Buddy"}
-                    </div>
-                    {msg.pending && !msg.content ? (
-                      <span className="italic opacity-75">Thinking...</span>
-                    ) : (
-                      <>
-                        <div>{msg.content}</div>
-                        {!isUser &&
-                          !msg.isError &&
-                          Array.isArray(msg.referencedNotes) &&
-                          msg.referencedNotes.length > 0 && (
-                            <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-slate-200/70 pt-2 dark:border-slate-700/70">
-                              <span className="text-[11px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-300">
-                                Referenced Notes:
-                              </span>
-                              {msg.referencedNotes.map((rn) => (
-                                <span
-                                  key={rn.id}
-                                  className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-medium text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200"
-                                >
-                                  {rn.title}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            })
-          )}
-          <div ref={bottomRef} />
+      {wakingServer && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+          Waking up backend server… Render free tier may take a few seconds on first request.
         </div>
+      )}
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Ask using these notes ({selectedNoteIds.length}/3 selected)
-            </span>
-            {selectedNoteIds.length > 0 && (
+      {errorMsg && (
+        <div role="alert" className="rounded-xl border border-red-300 bg-red-50 px-4 py-2.5 text-xs text-red-700 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300">
+          {errorMsg}
+        </div>
+      )}
+
+      {feedbackNotice && (
+        <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200">
+          {feedbackNotice}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+        {/* Left: Chat with Selected Notes (Pin 1–5 Notes) */}
+        <aside className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-1">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold">Chat with Selected Notes</h2>
+            {pinnedNoteIds.length > 0 && (
               <button
                 type="button"
-                onClick={() => setSelectedNoteIds([])}
-                className="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                onClick={() => setPinnedNoteIds([])}
+                className="text-xs text-indigo-600 hover:underline dark:text-indigo-400"
               >
-                Clear selection
+                Unpin All
               </button>
             )}
           </div>
-          {availableNotes.length === 0 ? (
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              No saved notes found yet. Create notes on the Notes page to attach up to 3 notes.
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Select up to 5 notes to lock into context for all questions in this session.
+          </p>
+
+          {loadingNotes ? (
+            <div className="space-y-2">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="h-12 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" />
+              ))}
+            </div>
+          ) : notes.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-slate-300 p-4 text-xs text-slate-500 dark:border-slate-700">
+              No notes saved yet. Add notes on the Notes page to ground AI answers in your material.
             </p>
           ) : (
-            <div className="flex flex-wrap gap-2">
-              {availableNotes.map((n) => {
-                const isSel = selectedNoteIds.includes(n.id);
-                const isMax = !isSel && selectedNoteIds.length >= 3;
+            <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
+              {notes.map((note) => {
+                const isPinned = pinnedNoteIds.includes(note.id);
+                const disabled = !isPinned && pinnedNoteIds.length >= 5;
                 return (
                   <button
-                    key={n.id}
+                    key={note.id}
                     type="button"
-                    disabled={isMax}
-                    onClick={() => toggleNoteSelection(n.id)}
-                    className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
-                      isSel
-                        ? "border-indigo-600 bg-indigo-600 text-white"
-                        : "border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    disabled={disabled}
+                    onClick={() => togglePinNote(note.id)}
+                    className={`w-full rounded-xl border p-2.5 text-left text-xs transition ${
+                      isPinned
+                        ? "border-indigo-500 bg-indigo-50/70 dark:border-indigo-500 dark:bg-indigo-950/40"
+                        : "border-slate-200 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-800 dark:hover:bg-slate-800"
                     }`}
                   >
-                    {isSel ? "✓ " : "+ "}
-                    {n.title}
+                    <div className="flex items-center justify-between gap-2 font-semibold">
+                      <span className="truncate">{note.title}</span>
+                      <span className="shrink-0 text-[10px] text-indigo-600 dark:text-indigo-400">
+                        {isPinned ? "Pinned ✓" : "+ Pin"}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      {note.subject}
+                    </div>
                   </button>
                 );
               })}
             </div>
           )}
-        </div>
+        </aside>
 
-        <form
-          onSubmit={handleSubmit}
-          className="flex items-end gap-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-800 dark:bg-slate-900"
-        >
-          <textarea
-            ref={inputRef}
-            rows={2}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                if (canSend) sendPrompt(input);
-              }
+        {/* Right: Conversation Thread + Prompt Input */}
+        <section className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-2">
+          <div className="max-h-[30rem] space-y-4 overflow-y-auto pr-1">
+            {messages.length === 0 ? (
+              <div className="space-y-3 py-6">
+                <p className="text-center text-sm text-slate-500 dark:text-slate-400">
+                  Ask a study question or try one of these prompts:
+                </p>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {DEFAULT_PROMPTS.map((sample, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => handleSend(sample)}
+                      className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-left text-xs hover:border-indigo-400 dark:border-slate-800 dark:bg-slate-800/70"
+                    >
+                      {sample}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              messages.map((msg, idx) => (
+                <div
+                  key={msg.id}
+                  className={`rounded-2xl p-3.5 text-sm ${
+                    msg.role === "user"
+                      ? "ml-auto max-w-[85%] bg-indigo-600 text-white"
+                      : "mr-auto max-w-[95%] border border-slate-200 bg-slate-50 text-slate-900 dark:border-slate-800 dark:bg-slate-800/70 dark:text-slate-100"
+                  }`}
+                >
+                  <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
+
+                  {msg.role === "assistant" &&
+                    Array.isArray(msg.citations) &&
+                    msg.citations.length > 0 && (
+                      <div className="mt-3 border-t border-slate-200 pt-2.5 text-xs dark:border-slate-700">
+                        <div className="mb-1.5 font-semibold text-indigo-600 dark:text-indigo-400">
+                          Referenced Notes & Excerpts:
+                        </div>
+                        <div className="space-y-1.5">
+                          {msg.citations.map((c) => (
+                            <div
+                              key={c.id}
+                              className="rounded-lg bg-white p-2 text-[11px] dark:bg-slate-900"
+                            >
+                              <span className="font-semibold">{c.title}</span>{" "}
+                              <span className="text-slate-400">({c.subject})</span>
+                              {c.excerpt ? ` — “${c.excerpt}...”` : ""}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                  {msg.role === "assistant" && (
+                    <div className="mt-2.5 flex flex-col gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCorrectingIndex((curr) => (curr === idx ? null : idx));
+                          setCorrectionText("");
+                        }}
+                        className="self-start text-[11px] font-medium text-slate-500 underline hover:text-indigo-600 dark:text-slate-400"
+                      >
+                        {correctingIndex === idx ? "Cancel correction" : "Correct this answer"}
+                      </button>
+
+                      {correctingIndex === idx && (
+                        <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900">
+                          <textarea
+                            rows={2}
+                            value={correctionText}
+                            onChange={(e) => setCorrectionText(e.target.value)}
+                            placeholder="Share what should be improved or corrected..."
+                            className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                          />
+                          <button
+                            type="button"
+                            disabled={submittingCorrection}
+                            onClick={() => handleSubmitCorrection(msg, idx)}
+                            className="self-end rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                          >
+                            {submittingCorrection ? "Saving..." : "Submit Correction"}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+            <div ref={bottomRef} />
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSend();
             }}
-            placeholder="Ask a study question... (Enter to send, Shift+Enter for new line)"
-            className="flex-1 resize-none rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-          />
-          <button
-            type="submit"
-            disabled={!canSend}
-            className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+            className="mt-4 flex gap-2 border-t border-slate-200 pt-3 dark:border-slate-800"
           >
-            {sending ? "Sending..." : "Send"}
-          </button>
-        </form>
+            <input
+              type="text"
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              placeholder={
+                pinnedNotes.length > 0
+                  ? `Ask using ${pinnedNotes.length} pinned note(s)...`
+                  : "Ask a question about your notes or study topics..."
+              }
+              aria-label="Study question"
+              className="flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800"
+            />
+            <button
+              type="submit"
+              disabled={sending || !prompt.trim()}
+              className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              {sending ? "Thinking..." : "Send"}
+            </button>
+          </form>
+        </section>
       </div>
     </div>
   );

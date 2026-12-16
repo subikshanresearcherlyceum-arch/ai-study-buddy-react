@@ -1,0 +1,19 @@
+{
+  "name": "AI Study Buddy",
+  "short_name": "Study Buddy",
+  "description": "Smart study assistant with note-grounded AI chat, flashcards, study plans, and question bank.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#030712",
+  "theme_color": "#4f46e5",
+  "icons": [
+    {
+      "src": "/vite.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
